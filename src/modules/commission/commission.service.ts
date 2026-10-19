@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Payment } from '../payments/entities/payment.entity';
 import { PaymentStatus } from '../payments/enums/payment-status.enum';
 import { Student } from '../students/entities/student.entity';
@@ -325,6 +325,66 @@ export class CommissionService {
       });
     }
     return map;
+  }
+
+  /**
+   * The individual student/employee registrations that earned this area
+   * manager their district override, newest first. Lets the manager see which
+   * registrations their override came from (name · type · plan · amount · date),
+   * not just the total.
+   */
+  async listAreaRegistrations(managerId: string): Promise<
+    Array<{
+      id: string;
+      name: string;
+      type: 'student' | 'employee';
+      productVariant: number;
+      amount: number;
+      date: Date;
+    }>
+  > {
+    if (!managerId) return [];
+    const rows = await this.paymentsRepository.find({
+      where: { areaManagerId: managerId },
+      order: { reviewedAt: 'DESC' },
+    });
+    const withOverride = rows.filter((p) => p.areaCommissionAmount != null);
+    if (withOverride.length === 0) return [];
+
+    const studentIds = withOverride
+      .map((p) => p.studentId)
+      .filter((id): id is string => Boolean(id));
+    const employeeIds = withOverride
+      .map((p) => p.employeeId)
+      .filter((id): id is string => Boolean(id));
+
+    const [students, employees] = await Promise.all([
+      studentIds.length
+        ? this.studentsRepository.find({
+            where: { id: In(studentIds) },
+            select: { id: true, fullName: true },
+          })
+        : Promise.resolve([]),
+      employeeIds.length
+        ? this.employeesRepository.find({
+            where: { id: In(employeeIds) },
+            select: { id: true, fullName: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const studentName = new Map(students.map((s) => [s.id, s.fullName]));
+    const employeeName = new Map(employees.map((e) => [e.id, e.fullName]));
+
+    return withOverride.map((p) => ({
+      id: p.id,
+      name: p.studentId
+        ? (studentName.get(p.studentId) ?? '—')
+        : (employeeName.get(p.employeeId as string) ?? '—'),
+      type: p.studentId ? 'student' : 'employee',
+      productVariant: p.productVariant,
+      amount: p.areaCommissionAmount ?? 0,
+      date: p.reviewedAt ?? p.createdAt,
+    }));
   }
 
   // ---------------------------------------------------------------------------

@@ -729,7 +729,7 @@ export class AreaService {
       throw new ForbiddenException('No franchise is assigned to this account.');
     }
     const code = await this.ensureFranchiseCode(manager);
-    const [counts, summaries, payouts, referrals, payoutRequests] =
+    const [counts, summaries, payouts, referrals, payoutRequests, areaRegistrationsList] =
       await Promise.all([
         this.getReferralCounts([manager.id]),
         this.commissionService.getManagerSummaries([manager.id]),
@@ -739,6 +739,7 @@ export class AreaService {
           CommissionChannel.FRANCHISE,
           manager.id,
         ),
+        this.commissionService.listAreaRegistrations(manager.id),
       ]);
     const summary = summaries.get(manager.id);
     const frontendUrl =
@@ -755,6 +756,7 @@ export class AreaService {
       franchiseEarned: summary?.franchiseEarned ?? 0,
       areaEarned: summary?.areaEarned ?? 0,
       areaRegistrations: summary?.areaCount ?? 0,
+      areaRegistrationsList,
       payouts,
       referrals,
       payoutRequests,
