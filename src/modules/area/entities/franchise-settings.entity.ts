@@ -28,6 +28,16 @@ export class FranchiseSettings {
   @Column({ type: 'int', default: 0 })
   commissionPerEmployee: number;
 
+  /**
+   * District area-manager override (PKR) per confirmed registration in their
+   * district — paid on top of the school/corporate commission.
+   */
+  @Column({ type: 'int', default: 0 })
+  areaCommissionPerStudent: number;
+
+  @Column({ type: 'int', default: 0 })
+  areaCommissionPerEmployee: number;
+
   @Column({ type: 'uuid', nullable: true })
   updatedByUserId: string | null;
 

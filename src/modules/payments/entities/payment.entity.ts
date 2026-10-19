@@ -110,6 +110,16 @@ export class Payment {
   @Column({ type: 'int', nullable: true })
   commissionAmount: number | null;
 
+  // ---- District area-manager override (paid on top, for students/employees) ----
+  /** The district area-manager who earns the geographic override, if any. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  areaManagerId: string | null;
+
+  /** Area override (PKR) frozen at confirmation. */
+  @Column({ type: 'int', nullable: true })
+  areaCommissionAmount: number | null;
+
   // Reserved for a future online payment gateway.
   @Column({ type: 'varchar', nullable: true })
   gatewayProvider: string | null;

@@ -653,6 +653,8 @@ export class AreaService {
       commissionPerIndividual?: number;
       commissionPerStudent?: number;
       commissionPerEmployee?: number;
+      areaCommissionPerStudent?: number;
+      areaCommissionPerEmployee?: number;
     },
   ): Promise<FranchiseSettings> {
     const settings = await this.getCommissionSettings();
@@ -671,6 +673,14 @@ export class AreaService {
     settings.commissionPerEmployee = clean(
       rates.commissionPerEmployee,
       settings.commissionPerEmployee,
+    );
+    settings.areaCommissionPerStudent = clean(
+      rates.areaCommissionPerStudent,
+      settings.areaCommissionPerStudent,
+    );
+    settings.areaCommissionPerEmployee = clean(
+      rates.areaCommissionPerEmployee,
+      settings.areaCommissionPerEmployee,
     );
     settings.updatedByUserId = adminId;
     const saved = await this.franchiseSettingsRepository.save(settings);
@@ -719,23 +729,32 @@ export class AreaService {
       throw new ForbiddenException('No franchise is assigned to this account.');
     }
     const code = await this.ensureFranchiseCode(manager);
-    const [counts, summary, payouts, referrals, payoutRequests] = await Promise.all([
-      this.getReferralCounts([manager.id]),
-      this.commissionService.getSummary(CommissionChannel.FRANCHISE, manager.id),
-      this.commissionService.listPayouts(CommissionChannel.FRANCHISE, manager.id),
-      this.getReferrals(manager.id),
-      this.commissionService.listPayoutRequests(CommissionChannel.FRANCHISE, manager.id),
-    ]);
+    const [counts, summaries, payouts, referrals, payoutRequests] =
+      await Promise.all([
+        this.getReferralCounts([manager.id]),
+        this.commissionService.getManagerSummaries([manager.id]),
+        this.commissionService.listPayouts(CommissionChannel.FRANCHISE, manager.id),
+        this.getReferrals(manager.id),
+        this.commissionService.listPayoutRequests(
+          CommissionChannel.FRANCHISE,
+          manager.id,
+        ),
+      ]);
+    const summary = summaries.get(manager.id);
     const frontendUrl =
       this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
     return {
       code,
       referralLink: `${frontendUrl}/register/individual?ref=${encodeURIComponent(code)}`,
       totalReferrals: counts.get(manager.id) ?? 0,
-      confirmedReferrals: summary.confirmedCount,
-      earned: summary.earned,
-      paid: summary.paid,
-      outstanding: summary.outstanding,
+      confirmedReferrals: summary?.franchiseCount ?? 0,
+      // Combined earnings (franchise referrals + district area overrides).
+      earned: summary?.earned ?? 0,
+      paid: summary?.paid ?? 0,
+      outstanding: summary?.outstanding ?? 0,
+      franchiseEarned: summary?.franchiseEarned ?? 0,
+      areaEarned: summary?.areaEarned ?? 0,
+      areaRegistrations: summary?.areaCount ?? 0,
       payouts,
       referrals,
       payoutRequests,
@@ -918,7 +937,7 @@ export class AreaService {
     const ids = managers.map((m) => m.id);
     const [counts, summaries] = await Promise.all([
       this.getReferralCounts(ids),
-      this.commissionService.getSummaries(CommissionChannel.FRANCHISE, ids),
+      this.commissionService.getManagerSummaries(ids),
     ]);
     return managers.map((m) => {
       const s = summaries.get(m.id);
@@ -932,10 +951,14 @@ export class AreaService {
           Boolean(m.setupToken),
         ),
         totalReferrals: counts.get(m.id) ?? 0,
-        confirmedReferrals: s?.confirmedCount ?? 0,
+        confirmedReferrals: s?.franchiseCount ?? 0,
+        // Combined earnings (franchise referrals + district area overrides).
         earned: s?.earned ?? 0,
         paid: s?.paid ?? 0,
         outstanding: s?.outstanding ?? 0,
+        franchiseEarned: s?.franchiseEarned ?? 0,
+        areaEarned: s?.areaEarned ?? 0,
+        areaRegistrations: s?.areaCount ?? 0,
       };
     });
   }

@@ -46,12 +46,16 @@ export class AreaAdminController {
       commissionPerIndividual?: number;
       commissionPerStudent?: number;
       commissionPerEmployee?: number;
+      areaCommissionPerStudent?: number;
+      areaCommissionPerEmployee?: number;
     },
   ) {
     return this.areaService.setCommission(adminId, {
       commissionPerIndividual: body.commissionPerIndividual,
       commissionPerStudent: body.commissionPerStudent,
       commissionPerEmployee: body.commissionPerEmployee,
+      areaCommissionPerStudent: body.areaCommissionPerStudent,
+      areaCommissionPerEmployee: body.areaCommissionPerEmployee,
     });
   }
 

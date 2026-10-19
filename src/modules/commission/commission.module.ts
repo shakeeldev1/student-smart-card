@@ -5,6 +5,7 @@ import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
 import { Employee } from '../corporate/entities/employee.entity';
 import { FranchiseSettings } from '../area/entities/franchise-settings.entity';
+import { AreaManager } from '../area/entities/area-manager.entity';
 import { CommissionRate } from './entities/commission-rate.entity';
 import { CommissionPayout } from './entities/commission-payout.entity';
 import { CommissionPayoutRequest } from './entities/commission-payout-request.entity';
@@ -27,6 +28,7 @@ import { CloudinaryModule } from '../cloudinary/cloudinary.module';
       Individual,
       Employee,
       FranchiseSettings,
+      AreaManager,
       CommissionRate,
       CommissionPayout,
       CommissionPayoutRequest,

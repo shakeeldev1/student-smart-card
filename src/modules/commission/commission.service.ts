@@ -14,9 +14,13 @@ import {
   CommissionPayoutRequestStatus,
 } from './entities/commission-payout-request.entity';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import { AreaManager } from '../area/entities/area-manager.entity';
+import { AreaLevel } from '../area/enums/area-level.enum';
 import {
   CommissionChannel,
   COMMISSION_CHANNELS,
+  RATE_KEYS,
+  type RateKey,
 } from './enums/commission-channel.enum';
 
 export interface PartnerCommissionSummary {
@@ -24,6 +28,16 @@ export interface PartnerCommissionSummary {
   paid: number;
   outstanding: number;
   confirmedCount: number;
+}
+
+export interface ManagerCommissionSummary {
+  franchiseEarned: number;
+  areaEarned: number;
+  earned: number;
+  paid: number;
+  outstanding: number;
+  franchiseCount: number;
+  areaCount: number;
 }
 
 const EMPTY_SUMMARY: PartnerCommissionSummary = {
@@ -53,6 +67,8 @@ export class CommissionService {
     private readonly individualsRepository: Repository<Individual>,
     @InjectRepository(Employee)
     private readonly employeesRepository: Repository<Employee>,
+    @InjectRepository(AreaManager)
+    private readonly areaManagersRepository: Repository<AreaManager>,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -61,23 +77,36 @@ export class CommissionService {
 
   private flatDefault(
     settings: FranchiseSettings | null,
-    channel: CommissionChannel,
+    rateKey: string,
   ): number {
-    if (channel === CommissionChannel.FRANCHISE)
-      return settings?.commissionPerIndividual ?? 0;
-    if (channel === CommissionChannel.SCHOOL)
-      return settings?.commissionPerStudent ?? 0;
-    return settings?.commissionPerEmployee ?? 0;
+    switch (rateKey) {
+      case 'franchise':
+        return settings?.commissionPerIndividual ?? 0;
+      case 'school':
+        return settings?.commissionPerStudent ?? 0;
+      case 'corporate':
+        return settings?.commissionPerEmployee ?? 0;
+      case 'area_student':
+        return settings?.areaCommissionPerStudent ?? 0;
+      case 'area_employee':
+        return settings?.areaCommissionPerEmployee ?? 0;
+      default:
+        return 0;
+    }
   }
 
-  /** Effective rate (PKR) for a channel + variant at this moment. */
+  /**
+   * Effective rate (PKR) for a rate key + variant at this moment. The rate key
+   * is the channel for franchise/school/corporate, or 'area_student' /
+   * 'area_employee' for the district area-manager override.
+   */
   async getRate(
-    channel: CommissionChannel,
+    rateKey: string,
     variant: number | null | undefined,
   ): Promise<number> {
     if (variant != null) {
       const override = await this.ratesRepository.findOne({
-        where: { channel, productVariant: variant },
+        where: { channel: rateKey, productVariant: variant },
       });
       if (override) return Math.max(0, override.amount);
     }
@@ -85,7 +114,7 @@ export class CommissionService {
       where: {},
       order: { createdAt: 'ASC' },
     });
-    return Math.max(0, this.flatDefault(settings, channel));
+    return Math.max(0, this.flatDefault(settings, rateKey));
   }
 
   // ---------------------------------------------------------------------------
@@ -99,43 +128,82 @@ export class CommissionService {
    */
   async recordForPayment(payment: Payment): Promise<void> {
     if (payment.status !== PaymentStatus.CONFIRMED) return;
-    if (payment.commissionAmount != null) return;
+    const variant = payment.productVariant;
 
-    let channel: CommissionChannel;
-    let partnerId: string | null = null;
+    // Resolve the source once: its primary partner and (for students/employees)
+    // its geographic area for the district override.
+    let primaryChannel: CommissionChannel | null = null;
+    let primaryPartnerId: string | null = null;
+    let areaRateKey: 'area_student' | 'area_employee' | null = null;
+    let geo: { province: string | null; region: string | null; district: string | null } | null = null;
 
     if (payment.studentId) {
-      channel = CommissionChannel.SCHOOL;
-      const student = await this.studentsRepository.findOne({
+      primaryChannel = CommissionChannel.SCHOOL;
+      areaRateKey = 'area_student';
+      const s = await this.studentsRepository.findOne({
         where: { id: payment.studentId },
-        select: { id: true, institutionId: true },
+        select: { id: true, institutionId: true, province: true, region: true, district: true },
       });
-      partnerId = student?.institutionId ?? null;
+      primaryPartnerId = s?.institutionId ?? null;
+      if (s) geo = { province: s.province, region: s.region, district: s.district };
+    } else if (payment.employeeId) {
+      primaryChannel = CommissionChannel.CORPORATE;
+      areaRateKey = 'area_employee';
+      const e = await this.employeesRepository.findOne({
+        where: { id: payment.employeeId },
+        select: { id: true, companyId: true, province: true, region: true, district: true },
+      });
+      primaryPartnerId = e?.companyId ?? null;
+      if (e) geo = { province: e.province, region: e.region, district: e.district };
     } else if (payment.individualId) {
-      channel = CommissionChannel.FRANCHISE;
-      const individual = await this.individualsRepository.findOne({
+      primaryChannel = CommissionChannel.FRANCHISE;
+      const i = await this.individualsRepository.findOne({
         where: { id: payment.individualId },
         select: { id: true, franchiseId: true },
       });
-      partnerId = individual?.franchiseId ?? null;
-    } else if (payment.employeeId) {
-      channel = CommissionChannel.CORPORATE;
-      const employee = await this.employeesRepository.findOne({
-        where: { id: payment.employeeId },
-        select: { id: true, companyId: true },
-      });
-      partnerId = employee?.companyId ?? null;
+      primaryPartnerId = i?.franchiseId ?? null;
+      // Individuals get no area override (per product decision).
     } else {
       return;
     }
 
-    if (!partnerId) return; // walk-in / unattributed — no commission
+    let dirty = false;
 
-    const amount = await this.getRate(channel, payment.productVariant);
-    payment.commissionChannel = channel;
-    payment.commissionPartnerId = partnerId;
-    payment.commissionAmount = amount;
-    await this.paymentsRepository.save(payment);
+    // Primary commission (school / corporate / franchise).
+    if (payment.commissionAmount == null && primaryChannel && primaryPartnerId) {
+      payment.commissionChannel = primaryChannel;
+      payment.commissionPartnerId = primaryPartnerId;
+      payment.commissionAmount = await this.getRate(primaryChannel, variant);
+      dirty = true;
+    }
+
+    // District area-manager override (students + employees only). A district
+    // manager is identified by province + region + district, so all three must
+    // be present on the registration to match one.
+    if (
+      payment.areaCommissionAmount == null &&
+      areaRateKey &&
+      geo?.province &&
+      geo?.region &&
+      geo?.district
+    ) {
+      const manager = await this.areaManagersRepository.findOne({
+        where: {
+          level: AreaLevel.DISTRICT,
+          province: geo.province,
+          region: geo.region,
+          district: geo.district,
+        },
+        select: { id: true },
+      });
+      if (manager) {
+        payment.areaManagerId = manager.id;
+        payment.areaCommissionAmount = await this.getRate(areaRateKey, variant);
+        dirty = true;
+      }
+    }
+
+    if (dirty) await this.paymentsRepository.save(payment);
   }
 
   // ---------------------------------------------------------------------------
@@ -194,6 +262,69 @@ export class CommissionService {
   ): Promise<PartnerCommissionSummary> {
     const map = await this.getSummaries(channel, [partnerId]);
     return map.get(partnerId) ?? { ...EMPTY_SUMMARY };
+  }
+
+  /**
+   * Combined earnings for area managers: their franchise referral commission
+   * (individuals who used their code) PLUS their district area override
+   * (students/employees in their district). Payouts settle the combined balance.
+   */
+  async getManagerSummaries(
+    managerIds: string[],
+  ): Promise<Map<string, ManagerCommissionSummary>> {
+    const map = new Map<string, ManagerCommissionSummary>();
+    const ids = [...new Set(managerIds.filter(Boolean))];
+    if (ids.length === 0) return map;
+
+    const frRows = await this.paymentsRepository
+      .createQueryBuilder('p')
+      .select('p.commissionPartnerId', 'pid')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(p.commissionAmount), 0)', 'earned')
+      .where('p.commissionChannel = :ch', { ch: CommissionChannel.FRANCHISE })
+      .andWhere('p.commissionPartnerId IN (:...ids)', { ids })
+      .andWhere('p.commissionAmount IS NOT NULL')
+      .groupBy('p.commissionPartnerId')
+      .getRawMany<{ pid: string; count: string; earned: string }>();
+
+    const arRows = await this.paymentsRepository
+      .createQueryBuilder('p')
+      .select('p.areaManagerId', 'pid')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(p.areaCommissionAmount), 0)', 'earned')
+      .where('p.areaManagerId IN (:...ids)', { ids })
+      .andWhere('p.areaCommissionAmount IS NOT NULL')
+      .groupBy('p.areaManagerId')
+      .getRawMany<{ pid: string; count: string; earned: string }>();
+
+    const paidRows = await this.payoutsRepository
+      .createQueryBuilder('po')
+      .select('po.partnerId', 'pid')
+      .addSelect('COALESCE(SUM(po.amount), 0)', 'paid')
+      .where('po.partnerId IN (:...ids)', { ids })
+      .groupBy('po.partnerId')
+      .getRawMany<{ pid: string; paid: string }>();
+
+    const fr = new Map(frRows.map((r) => [r.pid, r]));
+    const ar = new Map(arRows.map((r) => [r.pid, r]));
+    const paidBy = new Map(paidRows.map((r) => [r.pid, Number(r.paid)]));
+
+    for (const id of ids) {
+      const franchiseEarned = Number(fr.get(id)?.earned ?? 0);
+      const areaEarned = Number(ar.get(id)?.earned ?? 0);
+      const earned = franchiseEarned + areaEarned;
+      const paid = paidBy.get(id) ?? 0;
+      map.set(id, {
+        franchiseEarned,
+        areaEarned,
+        earned,
+        paid,
+        outstanding: earned - paid,
+        franchiseCount: Number(fr.get(id)?.count ?? 0),
+        areaCount: Number(ar.get(id)?.count ?? 0),
+      });
+    }
+    return map;
   }
 
   // ---------------------------------------------------------------------------
@@ -350,6 +481,8 @@ export class CommissionService {
       franchise: number;
       school: number;
       corporate: number;
+      area_student: number;
+      area_employee: number;
     };
     overrides: Array<{ channel: string; productVariant: number; amount: number }>;
   }> {
@@ -362,9 +495,11 @@ export class CommissionService {
     });
     return {
       flat: {
-        franchise: this.flatDefault(settings, CommissionChannel.FRANCHISE),
-        school: this.flatDefault(settings, CommissionChannel.SCHOOL),
-        corporate: this.flatDefault(settings, CommissionChannel.CORPORATE),
+        franchise: this.flatDefault(settings, 'franchise'),
+        school: this.flatDefault(settings, 'school'),
+        corporate: this.flatDefault(settings, 'corporate'),
+        area_student: this.flatDefault(settings, 'area_student'),
+        area_employee: this.flatDefault(settings, 'area_employee'),
       },
       overrides: overrides.map((o) => ({
         channel: o.channel,
@@ -385,7 +520,7 @@ export class CommissionService {
   ): Promise<{ count: number }> {
     const valid = (list ?? []).filter(
       (r) =>
-        COMMISSION_CHANNELS.includes(r.channel as CommissionChannel) &&
+        RATE_KEYS.includes(r.channel as RateKey) &&
         Number.isInteger(Number(r.productVariant)),
     );
     await this.ratesRepository.manager.transaction(async (manager) => {
@@ -450,20 +585,53 @@ export class CommissionService {
 
     let updated = 0;
     for (const payment of rows) {
-      // Not yet attributed (e.g. never recorded) — try to record it now.
-      if (payment.commissionAmount == null) {
+      // Fill in any missing primary and/or area commission at the current rate.
+      if (payment.commissionAmount == null || payment.areaCommissionAmount == null) {
+        const beforePrimary = payment.commissionAmount;
+        const beforeArea = payment.areaCommissionAmount;
         await this.recordForPayment(payment);
-        if (payment.commissionAmount != null) updated += 1;
-        continue;
+        if (
+          payment.commissionAmount !== beforePrimary ||
+          payment.areaCommissionAmount !== beforeArea
+        ) {
+          updated += 1;
+        }
       }
-      if (!payment.commissionChannel || !payment.commissionPartnerId) continue;
-      if (settled.has(payment.commissionPartnerId)) continue;
-      const amount = await this.getRate(
-        payment.commissionChannel as CommissionChannel,
-        payment.productVariant,
-      );
-      if (amount !== payment.commissionAmount) {
-        payment.commissionAmount = amount;
+
+      let dirty = false;
+
+      // Re-apply the current primary rate (unless that partner was already paid).
+      if (
+        payment.commissionChannel &&
+        payment.commissionPartnerId &&
+        payment.commissionAmount != null &&
+        !settled.has(payment.commissionPartnerId)
+      ) {
+        const amount = await this.getRate(
+          payment.commissionChannel,
+          payment.productVariant,
+        );
+        if (amount !== payment.commissionAmount) {
+          payment.commissionAmount = amount;
+          dirty = true;
+        }
+      }
+
+      // Re-apply the current area-override rate (unless that manager was paid).
+      if (
+        payment.areaManagerId &&
+        payment.areaCommissionAmount != null &&
+        !settled.has(payment.areaManagerId)
+      ) {
+        const key = payment.studentId ? 'area_student' : 'area_employee';
+        const amount = await this.getRate(key, payment.productVariant);
+        if (amount !== payment.areaCommissionAmount) {
+          payment.areaCommissionAmount = amount;
+          dirty = true;
+        }
+      }
+
+      if (dirty) {
         await this.paymentsRepository.save(payment);
         updated += 1;
       }
