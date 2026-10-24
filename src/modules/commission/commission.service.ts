@@ -33,11 +33,13 @@ export interface PartnerCommissionSummary {
 export interface ManagerCommissionSummary {
   franchiseEarned: number;
   areaEarned: number;
+  referralEarned: number;
   earned: number;
   paid: number;
   outstanding: number;
   franchiseCount: number;
   areaCount: number;
+  referralCount: number;
 }
 
 const EMPTY_SUMMARY: PartnerCommissionSummary = {
@@ -301,6 +303,17 @@ export class CommissionService {
       .groupBy('p.areaManagerId')
       .getRawMany<{ pid: string; count: string; earned: string }>();
 
+    const refRows = await this.paymentsRepository
+      .createQueryBuilder('p')
+      .select('p.referralPartnerId', 'pid')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(p.referralCommissionAmount), 0)', 'earned')
+      .where('p.referralChannel = :ch', { ch: 'referral_district' })
+      .andWhere('p.referralPartnerId IN (:...ids)', { ids })
+      .andWhere('p.referralCommissionAmount IS NOT NULL')
+      .groupBy('p.referralPartnerId')
+      .getRawMany<{ pid: string; count: string; earned: string }>();
+
     const paidRows = await this.payoutsRepository
       .createQueryBuilder('po')
       .select('po.partnerId', 'pid')
@@ -311,21 +324,25 @@ export class CommissionService {
 
     const fr = new Map(frRows.map((r) => [r.pid, r]));
     const ar = new Map(arRows.map((r) => [r.pid, r]));
+    const ref = new Map(refRows.map((r) => [r.pid, r]));
     const paidBy = new Map(paidRows.map((r) => [r.pid, Number(r.paid)]));
 
     for (const id of ids) {
       const franchiseEarned = Number(fr.get(id)?.earned ?? 0);
       const areaEarned = Number(ar.get(id)?.earned ?? 0);
-      const earned = franchiseEarned + areaEarned;
+      const referralEarned = Number(ref.get(id)?.earned ?? 0);
+      const earned = franchiseEarned + areaEarned + referralEarned;
       const paid = paidBy.get(id) ?? 0;
       map.set(id, {
         franchiseEarned,
         areaEarned,
+        referralEarned,
         earned,
         paid,
         outstanding: earned - paid,
         franchiseCount: Number(fr.get(id)?.count ?? 0),
         areaCount: Number(ar.get(id)?.count ?? 0),
+        referralCount: Number(ref.get(id)?.count ?? 0),
       });
     }
     return map;
