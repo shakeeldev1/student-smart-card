@@ -72,6 +72,71 @@ export class ReferralService {
   }
 
   /**
+   * Validate referral code (public endpoint)
+   * Returns detailed validation info for signup form
+   */
+  async validateReferralCode(code: string) {
+    if (!code || code.length < 3) {
+      return {
+        valid: false,
+        message: 'Referral code must be at least 3 characters',
+      };
+    }
+
+    const referral = await this.referralRepo.findOne({
+      where: { referralCode: code.toUpperCase() },
+      relations: ['referralUser'],
+    });
+
+    if (!referral) {
+      return {
+        valid: false,
+        message: 'Referral code not found. Please check the spelling.',
+      };
+    }
+
+    // Check if code already used
+    if (referral.refereeId) {
+      return {
+        valid: false,
+        message: 'This referral code has already been used',
+      };
+    }
+
+    // Check if code is expired (30 days)
+    const createdAt = new Date(referral.createdAt);
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+    if (createdAt < thirtyDaysAgo) {
+      return {
+        valid: false,
+        message: 'This referral code has expired',
+      };
+    }
+
+    // Check if code is cancelled
+    if (referral.status === ReferralStatus.CANCELLED) {
+      return {
+        valid: false,
+        message: 'This referral code has been cancelled',
+      };
+    }
+
+    // Valid code - return info
+    return {
+      valid: true,
+      referralId: referral.id,
+      referralCode: referral.referralCode,
+      referrerName:
+        referral.referralUser?.name ||
+        `${referral.referrerType} referrer` ||
+        'Your referrer',
+      referrerType: referral.referrerType,
+    };
+  }
+
+  /**
    * Link a referral code to an actual referee (student or individual)
    * Called when referee completes signup with referral code
    */

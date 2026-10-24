@@ -59,6 +59,25 @@ CREATE INDEX idx_ledgers_recipient ON referral_ledgers(recipient_id, recipient_t
 CREATE INDEX idx_ledgers_referral ON referral_ledgers(referral_id);
 CREATE INDEX idx_ledgers_status ON referral_ledgers(status);
 
+-- Create referral_audit_logs table
+CREATE TABLE referral_audit_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  referral_id UUID NOT NULL,
+  admin_id UUID NOT NULL,
+  action_type VARCHAR(100) NOT NULL,
+  description TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  before_state JSONB,
+  after_state JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_audit_referral FOREIGN KEY (referral_id) REFERENCES referrals(id) ON DELETE CASCADE,
+  CONSTRAINT fk_audit_admin FOREIGN KEY (admin_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_audit_logs_referral ON referral_audit_logs(referral_id);
+CREATE INDEX idx_audit_logs_admin_date ON referral_audit_logs(admin_id, created_at);
+CREATE INDEX idx_audit_logs_action ON referral_audit_logs(action_type);
+
 -- Insert default reward configurations
 INSERT INTO referral_reward_configs (product_variant, referrer_type, referrer_reward, district_reward, is_active)
 VALUES

@@ -85,6 +85,15 @@ export class ReferralController {
   }
 
   /**
+   * Validate referral code (public endpoint for signup form)
+   */
+  @Get('validate-code/:code')
+  @ApiOperation({ summary: 'Validate referral code during signup' })
+  async validateCode(@Param('code') code: string) {
+    return this.referralService.validateReferralCode(code);
+  }
+
+  /**
    * Admin: Get referrals by referee
    */
   @Get('referee/:refereeId')
