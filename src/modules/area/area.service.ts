@@ -25,6 +25,7 @@ import { Institution } from '../institutions/entities/institution.entity';
 import { InstitutionApprovalStatus } from '../institutions/enums/institution-approval-status.enum';
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
+import { Referral } from '../referrals/entities/referral.entity';
 import { ApplicationStatus } from '../students/enums/application-status.enum';
 import { Gender } from '../students/enums/gender.enum';
 import { UsersService } from '../users/users.service';
@@ -66,6 +67,8 @@ export class AreaService {
     private readonly studentsRepository: Repository<Student>,
     @InjectRepository(Individual)
     private readonly individualsRepository: Repository<Individual>,
+    @InjectRepository(Referral)
+    private readonly referralsRepository: Repository<Referral>,
     @InjectRepository(FranchiseSettings)
     private readonly franchiseSettingsRepository: Repository<FranchiseSettings>,
     private readonly usersService: UsersService,
@@ -700,12 +703,14 @@ export class AreaService {
     return saved;
   }
 
-  /** Total referred-individual counts per franchise id. */
+  /** Total referred-individual counts per franchise id (old + new referral system). */
   private async getReferralCounts(
     franchiseIds: string[],
   ): Promise<Map<string, number>> {
     const map = new Map<string, number>();
     if (franchiseIds.length === 0) return map;
+
+    // Old system: individuals linked via franchiseId
     const rows = await this.individualsRepository
       .createQueryBuilder('i')
       .select('i.franchiseId', 'fid')
@@ -714,6 +719,23 @@ export class AreaService {
       .groupBy('i.franchiseId')
       .getRawMany<{ fid: string; total: string }>();
     for (const r of rows) map.set(r.fid, Number(r.total));
+
+    // New system: referrals where district is the referrer
+    const refRows = await this.referralsRepository
+      .createQueryBuilder('r')
+      .select('r.referrerId', 'fid')
+      .addSelect('COUNT(*)', 'total')
+      .where('r.referrerType = :type', { type: 'district' })
+      .andWhere('r.referrerId IN (:...ids)', { ids: franchiseIds })
+      .groupBy('r.referrerId')
+      .getRawMany<{ fid: string; total: string }>();
+
+    // Combine: add referral counts to existing franchise counts
+    for (const r of refRows) {
+      const existing = Number(map.get(r.fid) ?? 0);
+      map.set(r.fid, existing + Number(r.total));
+    }
+
     return map;
   }
 
