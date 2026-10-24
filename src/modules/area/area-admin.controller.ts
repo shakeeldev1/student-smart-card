@@ -48,6 +48,8 @@ export class AreaAdminController {
       commissionPerEmployee?: number;
       areaCommissionPerStudent?: number;
       areaCommissionPerEmployee?: number;
+      referralRewardPerIndividual?: number;
+      referralRewardPerDistrict?: number;
     },
   ) {
     return this.areaService.setCommission(adminId, {
@@ -56,6 +58,8 @@ export class AreaAdminController {
       commissionPerEmployee: body.commissionPerEmployee,
       areaCommissionPerStudent: body.areaCommissionPerStudent,
       areaCommissionPerEmployee: body.areaCommissionPerEmployee,
+      referralRewardPerIndividual: body.referralRewardPerIndividual,
+      referralRewardPerDistrict: body.referralRewardPerDistrict,
     });
   }
 
