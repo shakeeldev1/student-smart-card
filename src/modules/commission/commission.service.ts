@@ -547,6 +547,8 @@ export class CommissionService {
       corporate: number;
       area_student: number;
       area_employee: number;
+      referral_individual: number;
+      referral_district: number;
     };
     overrides: Array<{ channel: string; productVariant: number; amount: number }>;
   }> {
