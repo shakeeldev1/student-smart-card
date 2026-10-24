@@ -8,8 +8,7 @@ export enum CommissionChannel {
   CORPORATE = 'corporate', // company → employee registrations
   AREA = 'area', // district area-manager override on students/employees in their area
   REFERRAL_INDIVIDUAL = 'referral_individual', // individual referrer earning on referred registrations
-  REFERRAL_DISTRICT = 'referral_district', // district manager earning on referrals from individuals
-  REFERRAL_STUDENT = 'referral_student', // student referrer earning on referred registrations
+  REFERRAL_DISTRICT = 'referral_district', // district manager earning on referrals from individuals in their area
 }
 
 export const COMMISSION_CHANNELS: CommissionChannel[] = [
@@ -19,7 +18,6 @@ export const COMMISSION_CHANNELS: CommissionChannel[] = [
   CommissionChannel.AREA,
   CommissionChannel.REFERRAL_INDIVIDUAL,
   CommissionChannel.REFERRAL_DISTRICT,
-  CommissionChannel.REFERRAL_STUDENT,
 ];
 
 /**
@@ -35,6 +33,5 @@ export const RATE_KEYS = [
   'area_employee',
   'referral_individual',
   'referral_district',
-  'referral_student',
 ] as const;
 export type RateKey = (typeof RATE_KEYS)[number];

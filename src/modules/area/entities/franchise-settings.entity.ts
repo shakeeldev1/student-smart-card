@@ -40,15 +40,14 @@ export class FranchiseSettings {
 
   /**
    * Referral rewards (PKR) — paid when referred applicant completes payment + approval.
+   * Individual earns referralRewardPerIndividual when they refer.
+   * District earns referralRewardPerDistrict on their individual's referrals (geographic override).
    */
   @Column({ type: 'int', default: 0 })
   referralRewardPerIndividual: number;
 
   @Column({ type: 'int', default: 0 })
   referralRewardPerDistrict: number;
-
-  @Column({ type: 'int', default: 0 })
-  referralRewardPerStudent: number;
 
   @Column({ type: 'uuid', nullable: true })
   updatedByUserId: string | null;

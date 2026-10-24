@@ -40,16 +40,13 @@ export class AddReferralCommissionFields1788540000000 implements MigrationInterf
     await queryRunner.query(
       `ALTER TABLE "franchise_settings" ADD COLUMN IF NOT EXISTS "referralRewardPerDistrict" integer NOT NULL DEFAULT 0`,
     );
-    await queryRunner.query(
-      `ALTER TABLE "franchise_settings" ADD COLUMN IF NOT EXISTS "referralRewardPerStudent" integer NOT NULL DEFAULT 0`,
-    );
 
     // Add column comments
     await queryRunner.query(
-      `COMMENT ON COLUMN "payments"."referralChannel" IS 'Commission channel for referral: referral_individual | referral_district | referral_student'`,
+      `COMMENT ON COLUMN "payments"."referralChannel" IS 'Commission channel for referral: referral_individual | referral_district'`,
     );
     await queryRunner.query(
-      `COMMENT ON COLUMN "payments"."referralPartnerId" IS 'UUID of the referrer (individual/district/student) who earns the referral reward'`,
+      `COMMENT ON COLUMN "payments"."referralPartnerId" IS 'UUID of the referrer (individual or district) who earns the referral reward'`,
     );
     await queryRunner.query(
       `COMMENT ON COLUMN "payments"."referralCommissionAmount" IS 'Referral reward amount (PKR) frozen at confirmation'`,
@@ -61,18 +58,12 @@ export class AddReferralCommissionFields1788540000000 implements MigrationInterf
       `COMMENT ON COLUMN "franchise_settings"."referralRewardPerIndividual" IS 'Flat referral reward in PKR for individual referrers per confirmed registration'`,
     );
     await queryRunner.query(
-      `COMMENT ON COLUMN "franchise_settings"."referralRewardPerDistrict" IS 'Flat referral reward in PKR for district referrers per confirmed registration'`,
-    );
-    await queryRunner.query(
-      `COMMENT ON COLUMN "franchise_settings"."referralRewardPerStudent" IS 'Flat referral reward in PKR for student referrers per confirmed registration'`,
+      `COMMENT ON COLUMN "franchise_settings"."referralRewardPerDistrict" IS 'Flat referral reward in PKR for districts per confirmed referral in their area'`,
     );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     // Drop comments first
-    await queryRunner.query(
-      `COMMENT ON COLUMN "franchise_settings"."referralRewardPerStudent" IS NULL`,
-    );
     await queryRunner.query(
       `COMMENT ON COLUMN "franchise_settings"."referralRewardPerDistrict" IS NULL`,
     );
@@ -93,9 +84,6 @@ export class AddReferralCommissionFields1788540000000 implements MigrationInterf
     );
 
     // Drop franchise_settings columns
-    await queryRunner.query(
-      `ALTER TABLE "franchise_settings" DROP COLUMN IF EXISTS "referralRewardPerStudent"`,
-    );
     await queryRunner.query(
       `ALTER TABLE "franchise_settings" DROP COLUMN IF EXISTS "referralRewardPerDistrict"`,
     );

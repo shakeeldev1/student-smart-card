@@ -94,8 +94,6 @@ export class CommissionService {
         return settings?.referralRewardPerIndividual ?? 0;
       case 'referral_district':
         return settings?.referralRewardPerDistrict ?? 0;
-      case 'referral_student':
-        return settings?.referralRewardPerStudent ?? 0;
       default:
         return 0;
     }
@@ -566,6 +564,8 @@ export class CommissionService {
         corporate: this.flatDefault(settings, 'corporate'),
         area_student: this.flatDefault(settings, 'area_student'),
         area_employee: this.flatDefault(settings, 'area_employee'),
+        referral_individual: this.flatDefault(settings, 'referral_individual'),
+        referral_district: this.flatDefault(settings, 'referral_district'),
       },
       overrides: overrides.map((o) => ({
         channel: o.channel,
