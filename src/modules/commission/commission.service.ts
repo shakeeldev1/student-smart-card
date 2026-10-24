@@ -90,6 +90,12 @@ export class CommissionService {
         return settings?.areaCommissionPerStudent ?? 0;
       case 'area_employee':
         return settings?.areaCommissionPerEmployee ?? 0;
+      case 'referral_individual':
+        return settings?.referralRewardPerIndividual ?? 0;
+      case 'referral_district':
+        return settings?.referralRewardPerDistrict ?? 0;
+      case 'referral_student':
+        return settings?.referralRewardPerStudent ?? 0;
       default:
         return 0;
     }

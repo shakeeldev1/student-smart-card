@@ -120,6 +120,28 @@ export class Payment {
   @Column({ type: 'int', nullable: true })
   areaCommissionAmount: number | null;
 
+  // ---- Referral commission (paid when referee completes payment + approval) ----
+  // Tracks referral rewards for individuals, districts, or students who referred
+  // this registration. Frozen at confirmation like other commission types.
+
+  /** CommissionChannel value: 'referral_individual' | 'referral_district' | 'referral_student' */
+  @Column({ type: 'varchar', nullable: true })
+  referralChannel: string | null;
+
+  /** The referrer (individual/district/student) who earns this referral reward. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  referralPartnerId: string | null;
+
+  /** Referral reward (PKR) frozen at confirmation. */
+  @Column({ type: 'int', nullable: true })
+  referralCommissionAmount: number | null;
+
+  /** UUID of the referral record (for audit trail). */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  referralId: string | null;
+
   // Reserved for a future online payment gateway.
   @Column({ type: 'varchar', nullable: true })
   gatewayProvider: string | null;

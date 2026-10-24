@@ -38,6 +38,18 @@ export class FranchiseSettings {
   @Column({ type: 'int', default: 0 })
   areaCommissionPerEmployee: number;
 
+  /**
+   * Referral rewards (PKR) — paid when referred applicant completes payment + approval.
+   */
+  @Column({ type: 'int', default: 0 })
+  referralRewardPerIndividual: number;
+
+  @Column({ type: 'int', default: 0 })
+  referralRewardPerDistrict: number;
+
+  @Column({ type: 'int', default: 0 })
+  referralRewardPerStudent: number;
+
   @Column({ type: 'uuid', nullable: true })
   updatedByUserId: string | null;
 
