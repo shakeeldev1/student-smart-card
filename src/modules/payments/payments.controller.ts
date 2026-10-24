@@ -293,4 +293,14 @@ export class PaymentsController {
   ) {
     return this.paymentsService.reject(id, adminId, dto.reason);
   }
+
+  @Patch(':id/link-referral')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  linkReferral(
+    @CurrentUser('sub') adminId: string,
+    @Param('id') paymentId: string,
+    @Body() body: { referralCode: string; reason?: string },
+  ) {
+    return this.paymentsService.linkReferral(paymentId, body.referralCode, adminId, body.reason);
+  }
 }

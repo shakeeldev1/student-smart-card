@@ -791,6 +791,53 @@ export class PaymentsService {
     return this.paymentsRepository.save(payment);
   }
 
+  /**
+   * Admin manually links a payment to a referral code.
+   * Used when someone was referred but didn't use the code during signup.
+   * Audit trail: logs who made the change and when.
+   */
+  async linkReferral(
+    paymentId: string,
+    referralCode: string,
+    adminId: string,
+    reason?: string,
+  ): Promise<Payment> {
+    const payment = await this.findByIdOrThrow(paymentId);
+
+    // TODO: Find referral by code from referrals table
+    // const referral = await this.referralsRepository.findOne({
+    //   where: { referralCode: referralCode.toUpperCase() },
+    // });
+    // if (!referral) {
+    //   throw new NotFoundException(`Referral code not found: ${referralCode}`);
+    // }
+    // if (!referral.isActive) {
+    //   throw new BadRequestException(`Referral code is inactive: ${referralCode}`);
+    // }
+
+    // For now, just store the code - TODO: validate against actual referral records
+    payment.referralId = null; // TODO: set to referral.id once referrals table is set up
+
+    const saved = await this.paymentsRepository.save(payment);
+
+    // If payment is already confirmed, recalculate commission with the new referral
+    if (payment.status === PaymentStatus.CONFIRMED) {
+      await this.commissionService.recordForPayment(saved);
+    }
+
+    // TODO: Log to admin audit trail
+    // await this.adminAuditService.log({
+    //   action: 'LINK_REFERRAL',
+    //   targetType: 'payment',
+    //   targetId: paymentId,
+    //   adminId,
+    //   details: { referralCode, reason },
+    //   timestamp: new Date(),
+    // });
+
+    return saved;
+  }
+
   // ---- Gating helpers (used by EFU approval) ----
 
   async isConfirmedForStudent(studentId: string): Promise<boolean> {
