@@ -64,6 +64,24 @@ export class Individual {
    */
   franchiseCode?: string | null;
 
+  /**
+   * This individual's OWN shareable referral code (e.g. "IND-ABC123"). Generated
+   * lazily. When another person registers with this code, this individual earns
+   * the individual referral reward (and their district earns a geographic
+   * override) once the referee's payment is confirmed.
+   */
+  @Index({ unique: true, where: '"referralCode" IS NOT NULL' })
+  @Column({ type: 'varchar', nullable: true })
+  referralCode: string | null;
+
+  /**
+   * The individual who referred THIS individual (via their referral code), if
+   * any. Mutually exclusive with franchiseId in practice — one code at signup.
+   */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  referredByIndividualId: string | null;
+
   @Column({ type: 'varchar', nullable: true })
   contactNumber: string | null;
 

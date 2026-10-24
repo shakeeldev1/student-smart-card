@@ -209,6 +209,58 @@ export class CommissionService {
       }
     }
 
+    // Automatic individual-to-individual referral. Fires only when the referee is
+    // an individual who signed up with ANOTHER individual's referral code (so no
+    // franchise commission was credited above — the two are mutually exclusive at
+    // signup). The individual referrer earns referral_individual; their district
+    // earns a separate geographic override (referral_district).
+    if (payment.individualId && payment.referralCommissionAmount == null) {
+      const referee = await this.individualsRepository.findOne({
+        where: { id: payment.individualId },
+        select: { id: true, referredByIndividualId: true },
+      });
+      if (referee?.referredByIndividualId) {
+        payment.referralChannel = CommissionChannel.REFERRAL_INDIVIDUAL;
+        payment.referralPartnerId = referee.referredByIndividualId;
+        payment.referralCommissionAmount = await this.getRate(
+          'referral_individual',
+          variant,
+        );
+        dirty = true;
+
+        if (payment.referralDistrictAmount == null) {
+          const referrer = await this.individualsRepository.findOne({
+            where: { id: referee.referredByIndividualId },
+            select: {
+              id: true,
+              province: true,
+              region: true,
+              district: true,
+            },
+          });
+          if (referrer?.province && referrer?.region && referrer?.district) {
+            const district = await this.areaManagersRepository.findOne({
+              where: {
+                level: AreaLevel.DISTRICT,
+                province: referrer.province,
+                region: referrer.region,
+                district: referrer.district,
+              },
+              select: { id: true },
+            });
+            if (district) {
+              payment.referralDistrictPartnerId = district.id;
+              payment.referralDistrictAmount = await this.getRate(
+                'referral_district',
+                variant,
+              );
+              dirty = true;
+            }
+          }
+        }
+      }
+    }
+
     if (dirty) await this.paymentsRepository.save(payment);
   }
 
@@ -316,6 +368,19 @@ export class CommissionService {
       .groupBy('p.referralPartnerId')
       .getRawMany<{ pid: string; count: string; earned: string }>();
 
+    // District geographic override earned on INDIVIDUAL referrals (a separate
+    // payment slot so it never collides with the primary referral above).
+    const refDistrictRows = await this.paymentsRepository
+      .createQueryBuilder('p')
+      .select('p.referralDistrictPartnerId', 'pid')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(p.referralDistrictAmount), 0)', 'earned')
+      .where('p.referralDistrictPartnerId IN (:...ids)', { ids })
+      .andWhere('p.referralDistrictAmount IS NOT NULL')
+      .andWhere('p.status = :confirmed', { confirmed: PaymentStatus.CONFIRMED })
+      .groupBy('p.referralDistrictPartnerId')
+      .getRawMany<{ pid: string; count: string; earned: string }>();
+
     const paidRows = await this.payoutsRepository
       .createQueryBuilder('po')
       .select('po.partnerId', 'pid')
@@ -327,12 +392,18 @@ export class CommissionService {
     const fr = new Map(frRows.map((r) => [r.pid, r]));
     const ar = new Map(arRows.map((r) => [r.pid, r]));
     const ref = new Map(refRows.map((r) => [r.pid, r]));
+    const refDist = new Map(refDistrictRows.map((r) => [r.pid, r]));
     const paidBy = new Map(paidRows.map((r) => [r.pid, Number(r.paid)]));
 
     for (const id of ids) {
       const franchiseEarned = Number(fr.get(id)?.earned ?? 0);
       const areaEarned = Number(ar.get(id)?.earned ?? 0);
-      const referralEarned = Number(ref.get(id)?.earned ?? 0);
+      // A district's referral earnings = direct district referrals PLUS the
+      // geographic override on their individuals' referrals.
+      const referralEarned =
+        Number(ref.get(id)?.earned ?? 0) + Number(refDist.get(id)?.earned ?? 0);
+      const referralCount =
+        Number(ref.get(id)?.count ?? 0) + Number(refDist.get(id)?.count ?? 0);
       const earned = franchiseEarned + areaEarned + referralEarned;
       const paid = paidBy.get(id) ?? 0;
       map.set(id, {
@@ -344,10 +415,67 @@ export class CommissionService {
         outstanding: earned - paid,
         franchiseCount: Number(fr.get(id)?.count ?? 0),
         areaCount: Number(ar.get(id)?.count ?? 0),
-        referralCount: Number(ref.get(id)?.count ?? 0),
+        referralCount,
       });
     }
     return map;
+  }
+
+  /**
+   * Referral earnings for one or more INDIVIDUAL referrers (people who referred
+   * others with their own code). Mirrors the manager summary but for the
+   * referral_individual channel, and settles against individual-channel payouts.
+   */
+  async getIndividualReferralSummaries(
+    individualIds: string[],
+  ): Promise<Map<string, PartnerCommissionSummary>> {
+    const map = new Map<string, PartnerCommissionSummary>();
+    const ids = [...new Set(individualIds.filter(Boolean))];
+    if (ids.length === 0) return map;
+
+    const earnedRows = await this.paymentsRepository
+      .createQueryBuilder('p')
+      .select('p.referralPartnerId', 'pid')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(p.referralCommissionAmount), 0)', 'earned')
+      .where('p.referralChannel = :ch', {
+        ch: CommissionChannel.REFERRAL_INDIVIDUAL,
+      })
+      .andWhere('p.referralPartnerId IN (:...ids)', { ids })
+      .andWhere('p.referralCommissionAmount IS NOT NULL')
+      .andWhere('p.status = :confirmed', { confirmed: PaymentStatus.CONFIRMED })
+      .groupBy('p.referralPartnerId')
+      .getRawMany<{ pid: string; count: string; earned: string }>();
+
+    const paidRows = await this.payoutsRepository
+      .createQueryBuilder('po')
+      .select('po.partnerId', 'pid')
+      .addSelect('COALESCE(SUM(po.amount), 0)', 'paid')
+      .where('po.channel = :ch', { ch: CommissionChannel.REFERRAL_INDIVIDUAL })
+      .andWhere('po.partnerId IN (:...ids)', { ids })
+      .groupBy('po.partnerId')
+      .getRawMany<{ pid: string; paid: string }>();
+
+    const paidBy = new Map(paidRows.map((r) => [r.pid, Number(r.paid)]));
+    for (const id of ids) {
+      const e = earnedRows.find((r) => r.pid === id);
+      const earned = e ? Number(e.earned) : 0;
+      const paid = paidBy.get(id) ?? 0;
+      map.set(id, {
+        earned,
+        paid,
+        outstanding: earned - paid,
+        confirmedCount: e ? Number(e.count) : 0,
+      });
+    }
+    return map;
+  }
+
+  async getIndividualReferralSummary(
+    individualId: string,
+  ): Promise<PartnerCommissionSummary> {
+    const map = await this.getIndividualReferralSummaries([individualId]);
+    return map.get(individualId) ?? { ...EMPTY_SUMMARY };
   }
 
   /**
@@ -471,6 +599,8 @@ export class CommissionService {
     if (channel === CommissionChannel.FRANCHISE) {
       const managerSummaries = await this.getManagerSummaries([partnerId]);
       outstanding = managerSummaries.get(partnerId)?.outstanding ?? 0;
+    } else if (channel === CommissionChannel.REFERRAL_INDIVIDUAL) {
+      outstanding = (await this.getIndividualReferralSummary(partnerId)).outstanding;
     } else {
       outstanding = (await this.getSummary(channel, partnerId)).outstanding;
     }

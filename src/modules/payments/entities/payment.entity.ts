@@ -124,7 +124,7 @@ export class Payment {
   // Tracks referral rewards for individuals, districts, or students who referred
   // this registration. Frozen at confirmation like other commission types.
 
-  /** CommissionChannel value: 'referral_individual' | 'referral_district' | 'referral_student' */
+  /** CommissionChannel value: 'referral_individual' | 'referral_district' */
   @Column({ type: 'varchar', nullable: true })
   referralChannel: string | null;
 
@@ -141,6 +141,17 @@ export class Payment {
   @Index()
   @Column({ type: 'uuid', nullable: true })
   referralId: string | null;
+
+  // ---- District geographic override on an INDIVIDUAL referral ----
+  // When the primary referrer is an individual (referralChannel =
+  // 'referral_individual'), that individual's district also earns a separate
+  // override, frozen here so it never collides with the primary referral slot.
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  referralDistrictPartnerId: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  referralDistrictAmount: number | null;
 
   // Reserved for a future online payment gateway.
   @Column({ type: 'varchar', nullable: true })

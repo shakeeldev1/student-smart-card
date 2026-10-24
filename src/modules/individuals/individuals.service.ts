@@ -29,6 +29,8 @@ import {
 } from '../email/interfaces/email-provider.interface';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { CardsService } from '../cards/cards.service';
+import { CommissionService } from '../commission/commission.service';
+import { CommissionChannel } from '../commission/enums/commission-channel.enum';
 import type { Multer } from 'multer';
 
 export interface IndividualFilters {
@@ -61,6 +63,7 @@ export class IndividualsService {
     private readonly cloudinaryService: CloudinaryService,
     private readonly cardsService: CardsService,
     private readonly config: ConfigService,
+    private readonly commissionService: CommissionService,
   ) {}
 
   async create(
@@ -100,23 +103,36 @@ export class IndividualsService {
       throw new BadRequestException('All consent confirmations are required');
     }
 
-    // Resolve an optional franchise/referral code to the franchise id.
+    // Resolve an optional referral code. It may be a franchise/district code
+    // (SSC-…) — crediting that franchise — OR another individual's referral code
+    // (IND-…) — crediting that individual + their district. Exactly one applies.
     let franchiseId: string | null = null;
-    if (dto.franchiseCode?.trim()) {
+    let referredByIndividualId: string | null = null;
+    const code = dto.franchiseCode?.trim();
+    if (code) {
       const franchise = await this.areaManagersRepository.findOne({
-        where: { franchiseCode: dto.franchiseCode.trim() },
+        where: { franchiseCode: code },
       });
-      if (!franchise) {
-        throw new BadRequestException(
-          'Invalid franchise code. Please check it or leave it blank.',
-        );
+      if (franchise) {
+        franchiseId = franchise.id;
+      } else {
+        const referrer = await this.individualsRepository.findOne({
+          where: { referralCode: code },
+          select: { id: true },
+        });
+        if (!referrer) {
+          throw new BadRequestException(
+            'Invalid referral code. Please check it or leave it blank.',
+          );
+        }
+        referredByIndividualId = referrer.id;
       }
-      franchiseId = franchise.id;
     }
 
     const individual = this.individualsRepository.create({
       userId,
       franchiseId,
+      referredByIndividualId,
       fullName: dto.fullName,
       fatherName: dto.fatherName ?? null,
       dateOfBirth: dto.dateOfBirth,
@@ -200,6 +216,103 @@ export class IndividualsService {
       if (owner?.profilePhotoUrl) individual.photoUrl = owner.profilePhotoUrl;
     }
     return individual;
+  }
+
+  // ---- Individual referral programme ----
+
+  /** Generate a unique IND-XXXXXX referral code, persisting it if absent. */
+  private async ensureReferralCode(individual: Individual): Promise<string> {
+    if (individual.referralCode) return individual.referralCode;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const code = `IND-${randomBytes(4).toString('hex').toUpperCase()}`;
+      const clash = await this.individualsRepository.findOne({
+        where: { referralCode: code },
+        select: { id: true },
+      });
+      if (!clash) {
+        individual.referralCode = code;
+        await this.individualsRepository.update(individual.id, {
+          referralCode: code,
+        });
+        return code;
+      }
+    }
+    throw new ConflictException('Could not allocate a referral code. Try again.');
+  }
+
+  /** Referral dashboard for an individual: code, link, earnings, payout history. */
+  async getMyReferral(userId: string) {
+    const individual = await this.individualsRepository.findOne({
+      where: { userId },
+    });
+    if (!individual) {
+      throw new NotFoundException('No application found for this account');
+    }
+    const code = await this.ensureReferralCode(individual);
+    const frontendUrl =
+      this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
+
+    const [summary, totalReferred, payouts, payoutRequests] = await Promise.all([
+      this.commissionService.getIndividualReferralSummary(individual.id),
+      this.individualsRepository.count({
+        where: { referredByIndividualId: individual.id },
+      }),
+      this.commissionService.listPayouts(
+        CommissionChannel.REFERRAL_INDIVIDUAL,
+        individual.id,
+      ),
+      this.commissionService.listPayoutRequests(
+        CommissionChannel.REFERRAL_INDIVIDUAL,
+        individual.id,
+      ),
+    ]);
+
+    return {
+      code,
+      referralLink: `${frontendUrl}/register/individual?ref=${encodeURIComponent(code)}`,
+      totalReferred,
+      confirmedReferrals: summary.confirmedCount,
+      earned: summary.earned,
+      paid: summary.paid,
+      outstanding: summary.outstanding,
+      payouts,
+      payoutRequests,
+    };
+  }
+
+  async requestReferralPayout(
+    userId: string,
+    amount: number,
+    details: {
+      bankName: string;
+      accountNumber: string;
+      accountHolderName: string;
+    },
+  ) {
+    const individual = await this.individualsRepository.findOne({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!individual) {
+      throw new NotFoundException('No application found for this account');
+    }
+    return this.commissionService.requestPayout(
+      CommissionChannel.REFERRAL_INDIVIDUAL,
+      individual.id,
+      amount,
+      details,
+    );
+  }
+
+  async confirmReferralPayout(userId: string, requestId: string) {
+    const individual = await this.individualsRepository.findOne({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!individual) {
+      throw new NotFoundException('No application found for this account');
+    }
+    return this.commissionService.confirmPayoutRequest(requestId, individual.id);
   }
 
   async updateMine(

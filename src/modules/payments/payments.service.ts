@@ -19,9 +19,11 @@ import { Payment } from './entities/payment.entity';
 import { PaymentSettings } from './entities/payment-settings.entity';
 import { Referral } from '../referrals/entities/referral.entity';
 import { AreaManager } from '../area/entities/area-manager.entity';
+import { AreaLevel } from '../area/enums/area-level.enum';
 import { ReferrerType } from '../referrals/enums/referrer-type.enum';
 import { RefereeType } from '../referrals/enums/referee-type.enum';
 import { ReferralStatus } from '../referrals/enums/referral-status.enum';
+import { CommissionChannel } from '../commission/enums/commission-channel.enum';
 import { PaymentMethod } from './enums/payment-method.enum';
 import { PaymentStatus } from './enums/payment-status.enum';
 import { SubmitPaymentDto } from './dto/submit-payment.dto';
@@ -822,15 +824,6 @@ export class PaymentsService {
       throw new BadRequestException('A referral code is required.');
     }
 
-    // Resolve the code to its owner. Today referral codes are area-manager
-    // (district / franchise) codes.
-    const manager = await this.areaManagersRepository.findOne({
-      where: { franchiseCode: code },
-    });
-    if (!manager) {
-      throw new NotFoundException(`Referral code not found: ${code}`);
-    }
-
     // Determine the referee from the payment (student or individual only).
     let refereeType: RefereeType;
     let refereeId: string;
@@ -846,39 +839,96 @@ export class PaymentsService {
       );
     }
 
+    // Resolve the code: an area-manager franchise code (district referral) OR
+    // another individual's referral code (individual referral).
+    const manager = await this.areaManagersRepository.findOne({
+      where: { franchiseCode: code },
+    });
+    const referrerIndividual = manager
+      ? null
+      : await this.individualsRepository.findOne({
+          where: { referralCode: code },
+        });
+    if (!manager && !referrerIndividual) {
+      throw new NotFoundException(`Referral code not found: ${code}`);
+    }
+
+    const referrerType = manager
+      ? ReferrerType.DISTRICT
+      : ReferrerType.INDIVIDUAL;
+    const referrerId = manager ? manager.id : (referrerIndividual as Individual).id;
+    const referrerUserId = manager
+      ? manager.userId
+      : (referrerIndividual as Individual).userId;
+
     // Reuse an existing referral row for this code + referee, else create one.
     let referral = await this.referralsRepository.findOne({
       where: { referralCode: code, refereeId },
     });
     if (!referral) {
-      referral = this.referralsRepository.create({
-        referralCode: code,
-        referrerType: ReferrerType.DISTRICT,
-        referrerId: manager.id,
-        referrerUserId: manager.userId,
-        refereeType,
-        refereeId,
-        status:
-          payment.status === PaymentStatus.CONFIRMED
-            ? ReferralStatus.CONFIRMED
-            : ReferralStatus.PENDING,
-        productVariant: payment.productVariant,
-        confirmedAt:
-          payment.status === PaymentStatus.CONFIRMED ? new Date() : null,
-      });
-      referral = await this.referralsRepository.save(referral);
+      referral = await this.referralsRepository.save(
+        this.referralsRepository.create({
+          referralCode: code,
+          referrerType,
+          referrerId,
+          referrerUserId,
+          refereeType,
+          refereeId,
+          status:
+            payment.status === PaymentStatus.CONFIRMED
+              ? ReferralStatus.CONFIRMED
+              : ReferralStatus.PENDING,
+          productVariant: payment.productVariant,
+          confirmedAt:
+            payment.status === PaymentStatus.CONFIRMED ? new Date() : null,
+        }),
+      );
     }
 
-    // Freeze the district referral reward for this plan variant.
-    const amount = await this.commissionService.getRate(
-      'referral_district',
-      payment.productVariant,
-    );
-
     payment.referralId = referral.id;
-    payment.referralChannel = 'referral_district';
-    payment.referralPartnerId = manager.id;
-    payment.referralCommissionAmount = amount;
+
+    if (manager) {
+      // District referral — the district is the primary (and only) beneficiary.
+      payment.referralChannel = CommissionChannel.REFERRAL_DISTRICT;
+      payment.referralPartnerId = manager.id;
+      payment.referralCommissionAmount = await this.commissionService.getRate(
+        'referral_district',
+        payment.productVariant,
+      );
+      payment.referralDistrictPartnerId = null;
+      payment.referralDistrictAmount = null;
+    } else {
+      // Individual referral — the individual earns, and their district earns a
+      // geographic override.
+      const referrer = referrerIndividual as Individual;
+      payment.referralChannel = CommissionChannel.REFERRAL_INDIVIDUAL;
+      payment.referralPartnerId = referrer.id;
+      payment.referralCommissionAmount = await this.commissionService.getRate(
+        'referral_individual',
+        payment.productVariant,
+      );
+
+      payment.referralDistrictPartnerId = null;
+      payment.referralDistrictAmount = null;
+      if (referrer.province && referrer.region && referrer.district) {
+        const district = await this.areaManagersRepository.findOne({
+          where: {
+            level: AreaLevel.DISTRICT,
+            province: referrer.province,
+            region: referrer.region,
+            district: referrer.district,
+          },
+          select: { id: true },
+        });
+        if (district) {
+          payment.referralDistrictPartnerId = district.id;
+          payment.referralDistrictAmount = await this.commissionService.getRate(
+            'referral_district',
+            payment.productVariant,
+          );
+        }
+      }
+    }
 
     return this.paymentsRepository.save(payment);
   }

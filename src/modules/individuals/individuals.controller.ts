@@ -102,6 +102,42 @@ export class IndividualsController {
     return this.individualsService.verifyCard(userId, dto.code);
   }
 
+  // ---- Individual referral programme ----
+
+  @Get('me/referral')
+  @Roles(UserRole.INDIVIDUAL)
+  getMyReferral(@CurrentUser('sub') userId: string) {
+    return this.individualsService.getMyReferral(userId);
+  }
+
+  @Post('me/referral/payout-request')
+  @Roles(UserRole.INDIVIDUAL)
+  requestReferralPayout(
+    @CurrentUser('sub') userId: string,
+    @Body()
+    body: {
+      amount: number;
+      bankName: string;
+      accountNumber: string;
+      accountHolderName: string;
+    },
+  ) {
+    return this.individualsService.requestReferralPayout(userId, body.amount, {
+      bankName: body.bankName,
+      accountNumber: body.accountNumber,
+      accountHolderName: body.accountHolderName,
+    });
+  }
+
+  @Post('me/referral/payout-request/:id/confirm')
+  @Roles(UserRole.INDIVIDUAL)
+  confirmReferralPayout(
+    @CurrentUser('sub') userId: string,
+    @Param('id') id: string,
+  ) {
+    return this.individualsService.confirmReferralPayout(userId, id);
+  }
+
   @Get()
   @Roles(UserRole.OPERATOR, UserRole.EFU, UserRole.ADMIN)
   findAll(

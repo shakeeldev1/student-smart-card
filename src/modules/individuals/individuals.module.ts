@@ -7,12 +7,14 @@ import { IndividualsService } from './individuals.service';
 import { IndividualsController } from './individuals.controller';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { CardsModule } from '../cards/cards.module';
+import { CommissionModule } from '../commission/commission.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Individual, IndividualCard, AreaManager]),
     CloudinaryModule,
     CardsModule,
+    CommissionModule,
   ],
   controllers: [IndividualsController],
   providers: [IndividualsService],
