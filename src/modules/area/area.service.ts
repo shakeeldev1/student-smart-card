@@ -655,6 +655,8 @@ export class AreaService {
       commissionPerEmployee?: number;
       areaCommissionPerStudent?: number;
       areaCommissionPerEmployee?: number;
+      referralRewardPerIndividual?: number;
+      referralRewardPerDistrict?: number;
     },
   ): Promise<FranchiseSettings> {
     const settings = await this.getCommissionSettings();
@@ -681,6 +683,14 @@ export class AreaService {
     settings.areaCommissionPerEmployee = clean(
       rates.areaCommissionPerEmployee,
       settings.areaCommissionPerEmployee,
+    );
+    settings.referralRewardPerIndividual = clean(
+      rates.referralRewardPerIndividual,
+      settings.referralRewardPerIndividual,
+    );
+    settings.referralRewardPerDistrict = clean(
+      rates.referralRewardPerDistrict,
+      settings.referralRewardPerDistrict,
     );
     settings.updatedByUserId = adminId;
     const saved = await this.franchiseSettingsRepository.save(settings);
