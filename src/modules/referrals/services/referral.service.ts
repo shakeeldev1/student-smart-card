@@ -85,7 +85,7 @@ export class ReferralService {
 
     const referral = await this.referralRepo.findOne({
       where: { referralCode: code.toUpperCase() },
-      relations: ['referralUser'],
+      relations: { referrerUser: true },
     });
 
     if (!referral) {
@@ -129,7 +129,7 @@ export class ReferralService {
       referralId: referral.id,
       referralCode: referral.referralCode,
       referrerName:
-        referral.referralUser?.name ||
+        referral.referrerUser?.name ||
         `${referral.referrerType} referrer` ||
         'Your referrer',
       referrerType: referral.referrerType,
@@ -181,7 +181,7 @@ export class ReferralService {
   async confirmReferral(referralId: string): Promise<void> {
     const referral = await this.referralRepo.findOne({
       where: { id: referralId },
-      relations: ['referralUser'],
+      relations: { referrerUser: true },
     });
 
     if (!referral) {
@@ -335,7 +335,7 @@ export class ReferralService {
   ): Promise<ReferralLedger[]> {
     return this.ledgerRepo.find({
       where: { recipientId, recipientType },
-      relations: ['referral'],
+      relations: { referral: true },
       order: { createdAt: 'DESC' },
     });
   }
@@ -430,7 +430,7 @@ export class ReferralService {
   ): Promise<Referral> {
     const referral = await this.referralRepo.findOne({
       where: { id: dto.referralId },
-      relations: ['referralUser'],
+      relations: { referrerUser: true },
     });
 
     if (!referral) {
@@ -635,7 +635,7 @@ export class ReferralService {
   async getReferralAuditLogs(referralId: string): Promise<ReferralAuditLog[]> {
     return this.auditLogRepo.find({
       where: { referralId },
-      relations: ['admin'],
+      relations: { admin: true },
       order: { createdAt: 'DESC' },
     });
   }
@@ -645,7 +645,7 @@ export class ReferralService {
    */
   async getAllAuditLogs(skip = 0, take = 20) {
     const [data, total] = await this.auditLogRepo.findAndCount({
-      relations: ['admin', 'referral'],
+      relations: { admin: true, referral: true },
       order: { createdAt: 'DESC' },
       skip,
       take: Math.min(take, 100),
