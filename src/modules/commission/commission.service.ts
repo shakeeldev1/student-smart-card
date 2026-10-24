@@ -308,9 +308,11 @@ export class CommissionService {
       .select('p.referralPartnerId', 'pid')
       .addSelect('COUNT(*)', 'count')
       .addSelect('COALESCE(SUM(p.referralCommissionAmount), 0)', 'earned')
-      .where('p.referralChannel = :ch', { ch: 'referral_district' })
+      .where('p.referralChannel = :ch', { ch: CommissionChannel.REFERRAL_DISTRICT })
       .andWhere('p.referralPartnerId IN (:...ids)', { ids })
       .andWhere('p.referralCommissionAmount IS NOT NULL')
+      // Only confirmed referee payments count, matching franchise/area earnings.
+      .andWhere('p.status = :confirmed', { confirmed: PaymentStatus.CONFIRMED })
       .groupBy('p.referralPartnerId')
       .getRawMany<{ pid: string; count: string; earned: string }>();
 
@@ -461,12 +463,22 @@ export class CommissionService {
     if (!Number.isFinite(value) || value <= 0) {
       throw new BadRequestException('Enter a payout amount greater than zero.');
     }
-    const summary = await this.getSummary(channel, partnerId);
+    // Area managers withdraw a single combined balance (franchise referrals +
+    // district area overrides + referral rewards), all booked under the
+    // FRANCHISE channel. For every other channel the per-channel balance is the
+    // right gate.
+    let outstanding: number;
+    if (channel === CommissionChannel.FRANCHISE) {
+      const managerSummaries = await this.getManagerSummaries([partnerId]);
+      outstanding = managerSummaries.get(partnerId)?.outstanding ?? 0;
+    } else {
+      outstanding = (await this.getSummary(channel, partnerId)).outstanding;
+    }
     const pending = await this.payoutRequestsRepository.findOne({
       where: { channel, partnerId, status: CommissionPayoutRequestStatus.PENDING },
     });
     if (pending) throw new BadRequestException('You already have a pending payout request.');
-    if (value > summary.outstanding) {
+    if (value > outstanding) {
       throw new BadRequestException('Requested amount exceeds your outstanding balance.');
     }
     const bankName = details.bankName?.trim();
