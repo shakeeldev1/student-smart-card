@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Individual } from './entities/individual.entity';
 import { IndividualCard } from './entities/individual-card.entity';
@@ -365,6 +365,23 @@ export class IndividualsService {
 
     qb.orderBy('individual.createdAt', 'DESC');
     const rows = await qb.getMany();
+
+    // Resolve each referring franchise's code (transient) so admin-printed cards
+    // can show the REF code, same as the holder's own card does.
+    const franchiseIds = [
+      ...new Set(rows.map((r) => r.franchiseId).filter((id): id is string => Boolean(id))),
+    ];
+    if (franchiseIds.length) {
+      const franchises = await this.areaManagersRepository.find({
+        where: { id: In(franchiseIds) },
+        select: { id: true, franchiseCode: true },
+      });
+      const codeById = new Map(franchises.map((f) => [f.id, f.franchiseCode]));
+      for (const i of rows) {
+        if (i.franchiseId) i.franchiseCode = codeById.get(i.franchiseId) ?? null;
+      }
+    }
+
     for (const i of rows) {
       // Show the account profile photo when no application photo exists.
       if (!i.photoUrl && i.user?.profilePhotoUrl) {
