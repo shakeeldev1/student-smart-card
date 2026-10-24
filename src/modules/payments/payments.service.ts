@@ -17,6 +17,11 @@ import { Individual } from '../individuals/entities/individual.entity';
 import { Employee } from '../corporate/entities/employee.entity';
 import { Payment } from './entities/payment.entity';
 import { PaymentSettings } from './entities/payment-settings.entity';
+import { Referral } from '../referrals/entities/referral.entity';
+import { AreaManager } from '../area/entities/area-manager.entity';
+import { ReferrerType } from '../referrals/enums/referrer-type.enum';
+import { RefereeType } from '../referrals/enums/referee-type.enum';
+import { ReferralStatus } from '../referrals/enums/referral-status.enum';
 import { PaymentMethod } from './enums/payment-method.enum';
 import { PaymentStatus } from './enums/payment-status.enum';
 import { SubmitPaymentDto } from './dto/submit-payment.dto';
@@ -42,6 +47,10 @@ export class PaymentsService {
     private readonly individualsRepository: Repository<Individual>,
     @InjectRepository(Employee)
     private readonly employeesRepository: Repository<Employee>,
+    @InjectRepository(Referral)
+    private readonly referralsRepository: Repository<Referral>,
+    @InjectRepository(AreaManager)
+    private readonly areaManagersRepository: Repository<AreaManager>,
     private readonly cloudinary: CloudinaryService,
     private readonly commissionService: CommissionService,
   ) {}
@@ -792,9 +801,13 @@ export class PaymentsService {
   }
 
   /**
-   * Admin manually links a payment to a referral code.
-   * Used when someone was referred but didn't use the code during signup.
-   * Audit trail: logs who made the change and when.
+   * Admin manually links a payment to a referral (franchise/district) code and
+   * freezes the referral reward on it. Used when a referee was referred but the
+   * code wasn't applied at signup. The code is the referrer's franchise code
+   * (e.g. SSC-7231-0002); a per-referee referral record is created (or reused)
+   * and the district referral reward for the payment's plan variant is frozen.
+   *
+   * Only student and individual registrations can be referred (not employees).
    */
   async linkReferral(
     paymentId: string,
@@ -804,38 +817,70 @@ export class PaymentsService {
   ): Promise<Payment> {
     const payment = await this.findByIdOrThrow(paymentId);
 
-    // TODO: Find referral by code from referrals table
-    // const referral = await this.referralsRepository.findOne({
-    //   where: { referralCode: referralCode.toUpperCase() },
-    // });
-    // if (!referral) {
-    //   throw new NotFoundException(`Referral code not found: ${referralCode}`);
-    // }
-    // if (!referral.isActive) {
-    //   throw new BadRequestException(`Referral code is inactive: ${referralCode}`);
-    // }
-
-    // For now, just store the code - TODO: validate against actual referral records
-    payment.referralId = null; // TODO: set to referral.id once referrals table is set up
-
-    const saved = await this.paymentsRepository.save(payment);
-
-    // If payment is already confirmed, recalculate commission with the new referral
-    if (payment.status === PaymentStatus.CONFIRMED) {
-      await this.commissionService.recordForPayment(saved);
+    const code = referralCode?.trim();
+    if (!code) {
+      throw new BadRequestException('A referral code is required.');
     }
 
-    // TODO: Log to admin audit trail
-    // await this.adminAuditService.log({
-    //   action: 'LINK_REFERRAL',
-    //   targetType: 'payment',
-    //   targetId: paymentId,
-    //   adminId,
-    //   details: { referralCode, reason },
-    //   timestamp: new Date(),
-    // });
+    // Resolve the code to its owner. Today referral codes are area-manager
+    // (district / franchise) codes.
+    const manager = await this.areaManagersRepository.findOne({
+      where: { franchiseCode: code },
+    });
+    if (!manager) {
+      throw new NotFoundException(`Referral code not found: ${code}`);
+    }
 
-    return saved;
+    // Determine the referee from the payment (student or individual only).
+    let refereeType: RefereeType;
+    let refereeId: string;
+    if (payment.individualId) {
+      refereeType = RefereeType.INDIVIDUAL;
+      refereeId = payment.individualId;
+    } else if (payment.studentId) {
+      refereeType = RefereeType.STUDENT;
+      refereeId = payment.studentId;
+    } else {
+      throw new BadRequestException(
+        'Referral linking is only supported for student and individual registrations.',
+      );
+    }
+
+    // Reuse an existing referral row for this code + referee, else create one.
+    let referral = await this.referralsRepository.findOne({
+      where: { referralCode: code, refereeId },
+    });
+    if (!referral) {
+      referral = this.referralsRepository.create({
+        referralCode: code,
+        referrerType: ReferrerType.DISTRICT,
+        referrerId: manager.id,
+        referrerUserId: manager.userId,
+        refereeType,
+        refereeId,
+        status:
+          payment.status === PaymentStatus.CONFIRMED
+            ? ReferralStatus.CONFIRMED
+            : ReferralStatus.PENDING,
+        productVariant: payment.productVariant,
+        confirmedAt:
+          payment.status === PaymentStatus.CONFIRMED ? new Date() : null,
+      });
+      referral = await this.referralsRepository.save(referral);
+    }
+
+    // Freeze the district referral reward for this plan variant.
+    const amount = await this.commissionService.getRate(
+      'referral_district',
+      payment.productVariant,
+    );
+
+    payment.referralId = referral.id;
+    payment.referralChannel = 'referral_district';
+    payment.referralPartnerId = manager.id;
+    payment.referralCommissionAmount = amount;
+
+    return this.paymentsRepository.save(payment);
   }
 
   // ---- Gating helpers (used by EFU approval) ----

@@ -49,33 +49,19 @@ export class CreateReferralsTable1788545000000 implements MigrationInterface {
       `CREATE INDEX IF NOT EXISTS "IDX_referrals_referrerUserId" ON "referrals" ("referrerUserId")`,
     );
 
-    // Add foreign key constraint for referrerUserId
+    // Add foreign key constraint for referrerUserId only.
+    // NOTE: refereeId is a polymorphic reference (can point to a student OR an
+    // individual), so it deliberately has NO foreign key — a single column
+    // cannot FK to two different tables. Referee integrity is enforced in
+    // application code, not the database.
     await queryRunner.query(
       `ALTER TABLE "referrals" ADD CONSTRAINT "FK_referrals_referrerUserId"
        FOREIGN KEY ("referrerUserId") REFERENCES "users"("id") ON DELETE CASCADE`,
     );
-
-    // Add foreign key constraint for refereeId (students)
-    await queryRunner.query(
-      `ALTER TABLE "referrals" ADD CONSTRAINT "FK_referrals_refereeId_students"
-       FOREIGN KEY ("refereeId") REFERENCES "students"("id") ON DELETE SET NULL`,
-    );
-
-    // Add foreign key constraint for refereeId (individuals)
-    await queryRunner.query(
-      `ALTER TABLE "referrals" ADD CONSTRAINT "FK_referrals_refereeId_individuals"
-       FOREIGN KEY ("refereeId") REFERENCES "individuals"("id") ON DELETE SET NULL`,
-    );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    // Drop foreign key constraints
-    await queryRunner.query(
-      `ALTER TABLE "referrals" DROP CONSTRAINT IF EXISTS "FK_referrals_refereeId_individuals"`,
-    );
-    await queryRunner.query(
-      `ALTER TABLE "referrals" DROP CONSTRAINT IF EXISTS "FK_referrals_refereeId_students"`,
-    );
+    // Drop foreign key constraint
     await queryRunner.query(
       `ALTER TABLE "referrals" DROP CONSTRAINT IF EXISTS "FK_referrals_referrerUserId"`,
     );

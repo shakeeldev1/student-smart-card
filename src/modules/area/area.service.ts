@@ -780,14 +780,17 @@ export class AreaService {
       code,
       referralLink: `${frontendUrl}/register/individual?ref=${encodeURIComponent(code)}`,
       totalReferrals: counts.get(manager.id) ?? 0,
-      confirmedReferrals: summary?.franchiseCount ?? 0,
-      // Combined earnings (franchise referrals + district area overrides).
+      confirmedReferrals:
+        (summary?.franchiseCount ?? 0) + (summary?.referralCount ?? 0),
+      // Combined earnings (franchise referrals + district area overrides + referrals).
       earned: summary?.earned ?? 0,
       paid: summary?.paid ?? 0,
       outstanding: summary?.outstanding ?? 0,
       franchiseEarned: summary?.franchiseEarned ?? 0,
       areaEarned: summary?.areaEarned ?? 0,
+      referralEarned: summary?.referralEarned ?? 0,
       areaRegistrations: summary?.areaCount ?? 0,
+      referralRegistrations: summary?.referralCount ?? 0,
       areaRegistrationsList,
       payouts,
       referrals,
@@ -985,14 +988,16 @@ export class AreaService {
           Boolean(m.setupToken),
         ),
         totalReferrals: counts.get(m.id) ?? 0,
-        confirmedReferrals: s?.franchiseCount ?? 0,
-        // Combined earnings (franchise referrals + district area overrides).
+        confirmedReferrals: (s?.franchiseCount ?? 0) + (s?.referralCount ?? 0),
+        // Combined earnings (franchise referrals + district area overrides + referrals).
         earned: s?.earned ?? 0,
         paid: s?.paid ?? 0,
         outstanding: s?.outstanding ?? 0,
         franchiseEarned: s?.franchiseEarned ?? 0,
         areaEarned: s?.areaEarned ?? 0,
+        referralEarned: s?.referralEarned ?? 0,
         areaRegistrations: s?.areaCount ?? 0,
+        referralRegistrations: s?.referralCount ?? 0,
       };
     });
   }
