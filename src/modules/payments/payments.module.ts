@@ -8,6 +8,7 @@ import { Payment } from './entities/payment.entity';
 import { PaymentSettings } from './entities/payment-settings.entity';
 import { Referral } from '../referrals/entities/referral.entity';
 import { AreaManager } from '../area/entities/area-manager.entity';
+import { User } from '../users/entities/user.entity';
 import { PaymentsService } from './payments.service';
 import { PaymentsController } from './payments.controller';
 import { PublicPaymentsController } from './public-payments.controller';
@@ -23,6 +24,7 @@ import { CommissionModule } from '../commission/commission.module';
       Employee,
       Referral,
       AreaManager,
+      User,
     ]),
     CloudinaryModule,
     CommissionModule,

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -21,8 +22,10 @@ import { ClassesService } from '../classes/classes.service';
 import { SectionsService } from '../classes/sections.service';
 import {
   EMAIL_SERVICE,
+  type ApplicationDecision,
   type EmailProvider,
 } from '../email/interfaces/email-provider.interface';
+import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { UserRole } from '../users/enums/user-role.enum';
 import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { ApplicationStatus } from './enums/application-status.enum';
@@ -45,6 +48,8 @@ export interface StudentFilters {
 
 @Injectable()
 export class StudentsService {
+  private readonly logger = new Logger(StudentsService.name);
+
   constructor(
     @InjectRepository(Student)
     private readonly studentsRepository: Repository<Student>,
@@ -568,7 +573,9 @@ export class StudentsService {
     // Same outcome as a verified school's auto-approval: an approved student
     // gets their certificate and (pending-verification) card immediately, so
     // no approved student is left without a card.
-    return this.grantCertificateAndCard(student);
+    const saved = await this.grantCertificateAndCard(student);
+    await this.notifyDecision(saved, 'approved', null);
+    return saved;
   }
 
   async reject(
@@ -585,6 +592,7 @@ export class StudentsService {
     // A rejected student must not keep a usable card (e.g. one issued by an
     // earlier auto-approval) — partners like SSC only honor ACTIVE cards.
     await this.cardsService.suspendForStudent(saved.id);
+    await this.notifyDecision(saved, 'rejected', saved.reviewNote);
     return saved;
   }
 
@@ -598,7 +606,9 @@ export class StudentsService {
     student.reviewedByUserId = operatorId;
     student.reviewedAt = new Date();
     student.reviewNote = reason;
-    return this.studentsRepository.save(student);
+    const saved = await this.studentsRepository.save(student);
+    await this.notifyDecision(saved, 'changes_requested', saved.reviewNote);
+    return saved;
   }
 
   async issueCertificate(id: string): Promise<Student> {
@@ -609,6 +619,28 @@ export class StudentsService {
       );
     }
     return this.grantCertificateAndCard(student);
+  }
+
+  /** Tells the applicant the outcome of a review. A failed send never fails the review. */
+  private async notifyDecision(
+    student: Student,
+    decision: ApplicationDecision,
+    reason: string | null,
+  ): Promise<void> {
+    await notifySafely(this.logger, 'Application decision', async () => {
+      const to = await resolveContactEmail(
+        this.studentsRepository.manager,
+        student.email,
+        student.userId,
+      );
+      if (!to) return;
+      await this.emailService.sendApplicationDecisionEmail(to, {
+        name: student.fullName,
+        applicationLabel: 'Student Smart Card application',
+        decision,
+        reason,
+      });
+    });
   }
 
   private async grantCertificateAndCard(student: Student): Promise<Student> {

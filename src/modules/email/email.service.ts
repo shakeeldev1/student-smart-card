@@ -5,7 +5,9 @@ import type { Transporter } from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 import { OtpPurpose } from '../auth/enums/otp-purpose.enum';
 import {
+  ApplicationDecisionNotice,
   EmailProvider,
+  PaymentNotice,
   SendMailOptions,
 } from './interfaces/email-provider.interface';
 
@@ -17,6 +19,8 @@ export class NodemailerEmailService implements EmailProvider, OnModuleInit {
   private replyTo?: string;
   /** Envelope MAIL FROM address (bounce address) — kept aligned with From. */
   private envelopeFrom?: string;
+  /** Mailbox that receives admin alerts (e.g. new payment proofs). */
+  private adminEmail: string;
 
   constructor(private readonly config: ConfigService) {}
 
@@ -28,6 +32,7 @@ export class NodemailerEmailService implements EmailProvider, OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
+    this.adminEmail = this.config.get<string>('ADMIN_NOTIFICATION_EMAIL')!;
     this.mailFrom = this.config.get<string>('MAIL_FROM')!;
     this.envelopeFrom = this.addressOf(this.mailFrom);
     this.replyTo =
@@ -260,6 +265,223 @@ export class NodemailerEmailService implements EmailProvider, OnModuleInit {
         <p style="color:#666;font-size:12px;">Or open this link: ${setupLink}</p>
         <p style="color:#666;font-size:12px;">This link will expire in 7 days. If you did not request this, please ignore this email.</p>
       `,
+    });
+  }
+
+  // ---- Payment notifications (admin alert + payer receipt / status) ----
+
+  private escapeHtml(value: string): string {
+    return value.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  }
+
+  private greeting(name: string): string {
+    return name ? `Hello ${name},` : 'Hello,';
+  }
+
+  /** Label/value rows shared by the HTML and plain-text payment emails. */
+  private paymentRows(
+    notice: PaymentNotice,
+    leading: Array<[string, string]> = [],
+  ): Array<[string, string]> {
+    const rows: Array<[string, string]> = [
+      ...leading,
+      [
+        notice.applicantNames.length > 1 ? 'Applicants' : 'Applicant',
+        notice.applicantNames.join(', '),
+      ],
+      ['Amount', `PKR ${notice.amount.toLocaleString('en-US')}`],
+    ];
+    if (notice.reference) rows.push(['Reference', notice.reference]);
+    if (notice.reason) rows.push(['Reason', notice.reason]);
+    return rows;
+  }
+
+  private paymentRowsHtml(rows: Array<[string, string]>): string {
+    const cells = rows
+      .map(
+        ([label, value]) => `
+              <tr>
+                <td style="padding:10px 0;border-bottom:1px solid #e2e8f0;color:#64748b;width:130px;vertical-align:top;">${label}</td>
+                <td style="padding:10px 0;border-bottom:1px solid #e2e8f0;font-weight:bold;vertical-align:top;">${this.escapeHtml(value)}</td>
+              </tr>`,
+      )
+      .join('');
+    return `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:8px 0 24px;border-collapse:collapse;">${cells}</table>`;
+  }
+
+  private paymentRowsText(rows: Array<[string, string]>): string {
+    return rows.map(([label, value]) => `${label}: ${value}`).join('\n');
+  }
+
+  private notificationHtml(heading: string, bodyHtml: string): string {
+    const year = new Date().getFullYear();
+    return `
+        <div style="margin:0;padding:24px 0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;">
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
+            <tr>
+              <td style="background:#0A1628;padding:24px 32px;">
+                <span style="color:#ffffff;font-size:18px;font-weight:bold;letter-spacing:0.3px;">Student&nbsp;Smart&nbsp;Card</span>
+                <span style="color:#C9A84C;font-size:12px;font-weight:bold;display:block;margin-top:4px;letter-spacing:1.5px;text-transform:uppercase;">${heading}</span>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:32px;color:#0A1628;line-height:1.6;font-size:14px;">
+                ${bodyHtml}
+              </td>
+            </tr>
+            <tr>
+              <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 32px;color:#94a3b8;font-size:11px;line-height:1.5;">
+                This is an automated notification from Student Smart Card.<br/>
+                © ${year} Student Smart Card. All rights reserved.
+              </td>
+            </tr>
+          </table>
+        </div>
+      `;
+  }
+
+  async sendPaymentProofReceivedToAdmin(notice: PaymentNotice): Promise<void> {
+    const submittedBy = notice.payerEmail
+      ? `${notice.payerName} (${notice.payerEmail})`
+      : notice.payerName;
+    const rows = this.paymentRows(notice, [['Submitted by', submittedBy]]);
+    const intro =
+      'A new payment proof has been uploaded and is waiting for verification.';
+    const closing = 'Please review it in the admin verification queue.';
+
+    await this.sendMail({
+      to: this.adminEmail,
+      subject: `New payment proof from ${notice.payerName}`,
+      text: `${intro}\n\n${this.paymentRowsText(rows)}\n\n${closing}\n\n— Student Smart Card`,
+      html: this.notificationHtml(
+        'New payment proof',
+        `<p style="margin:0 0 16px;">${intro}</p>
+                ${this.paymentRowsHtml(rows)}
+                <p style="margin:0;">${closing}</p>`,
+      ),
+    });
+  }
+
+  async sendPaymentProofReceivedToPayer(
+    to: string,
+    notice: PaymentNotice,
+  ): Promise<void> {
+    const rows = this.paymentRows(notice);
+    const intro =
+      'We have received your payment proof for the registration below. Our team will verify it and email you the outcome.';
+    const closing = `No action is needed right now. For questions, contact us at ${this.adminEmail}.`;
+
+    await this.sendMail({
+      to,
+      subject: 'We received your payment proof',
+      text: `${this.greeting(notice.payerName)}\n\n${intro}\n\n${this.paymentRowsText(rows)}\n\n${closing}\n\n— Student Smart Card`,
+      html: this.notificationHtml(
+        'Payment proof received',
+        `<p style="margin:0 0 16px;">${this.escapeHtml(this.greeting(notice.payerName))}</p>
+                <p style="margin:0 0 16px;">${intro}</p>
+                ${this.paymentRowsHtml(rows)}
+                <p style="margin:0;">${closing}</p>`,
+      ),
+    });
+  }
+
+  async sendPaymentConfirmedToPayer(
+    to: string,
+    notice: PaymentNotice,
+  ): Promise<void> {
+    const rows = this.paymentRows(notice);
+    const intro =
+      'Your payment has been verified and confirmed for the registration below. Your application will now continue to the next stage of processing.';
+    const closing = `Thank you for choosing Student Smart Card. For questions, contact us at ${this.adminEmail}.`;
+
+    await this.sendMail({
+      to,
+      subject: 'Your Student Smart Card payment is confirmed',
+      text: `${this.greeting(notice.payerName)}\n\n${intro}\n\n${this.paymentRowsText(rows)}\n\n${closing}\n\n— Student Smart Card`,
+      html: this.notificationHtml(
+        'Payment confirmed',
+        `<p style="margin:0 0 16px;">${this.escapeHtml(this.greeting(notice.payerName))}</p>
+                <p style="margin:0 0 16px;">${intro}</p>
+                ${this.paymentRowsHtml(rows)}
+                <p style="margin:0;">${closing}</p>`,
+      ),
+    });
+  }
+
+  async sendPaymentRejectedToPayer(
+    to: string,
+    notice: PaymentNotice,
+  ): Promise<void> {
+    const rows = this.paymentRows(notice);
+    const intro =
+      'We were unable to verify the payment proof submitted for the registration below.';
+    const closing = `Please upload a clear screenshot or receipt of the transfer, or contact us at ${this.adminEmail} if you need help.`;
+
+    await this.sendMail({
+      to,
+      subject: 'Action needed: your payment proof could not be verified',
+      text: `${this.greeting(notice.payerName)}\n\n${intro}\n\n${this.paymentRowsText(rows)}\n\n${closing}\n\n— Student Smart Card`,
+      html: this.notificationHtml(
+        'Payment could not be verified',
+        `<p style="margin:0 0 16px;">${this.escapeHtml(this.greeting(notice.payerName))}</p>
+                <p style="margin:0 0 16px;">${intro}</p>
+                ${this.paymentRowsHtml(rows)}
+                <p style="margin:0;">${closing}</p>`,
+      ),
+    });
+  }
+
+  async sendApplicationDecisionEmail(
+    to: string,
+    notice: ApplicationDecisionNotice,
+  ): Promise<void> {
+    const label = notice.applicationLabel;
+    const copy = {
+      approved: {
+        subject: `Your ${label} has been approved`,
+        heading: 'Application approved',
+        intro: `Good news: your ${label} has been approved.`,
+        reasonLabel: null,
+        closing: `You can sign in to Student Smart Card to view your status. For questions, contact us at ${this.adminEmail}.`,
+      },
+      rejected: {
+        subject: `Update on your ${label}`,
+        heading: 'Application update',
+        intro: `After review, we are unable to approve your ${label} at this time.`,
+        reasonLabel: 'Reason',
+        closing: `If you would like to discuss this decision, contact us at ${this.adminEmail}.`,
+      },
+      changes_requested: {
+        subject: `Changes requested for your ${label}`,
+        heading: 'Changes requested',
+        intro: `Our team has reviewed your ${label} and needs a few changes before it can proceed.`,
+        reasonLabel: 'What to change',
+        closing: `Please sign in and update your details. For questions, contact us at ${this.adminEmail}.`,
+      },
+    }[notice.decision];
+
+    const rows: Array<[string, string]> = [];
+    if (copy.reasonLabel && notice.reason) {
+      rows.push([copy.reasonLabel, notice.reason]);
+    }
+
+    await this.sendMail({
+      to,
+      subject: copy.subject,
+      text: [
+        this.greeting(notice.name),
+        copy.intro,
+        ...(rows.length ? [this.paymentRowsText(rows)] : []),
+        copy.closing,
+        '— Student Smart Card',
+      ].join('\n\n'),
+      html: this.notificationHtml(
+        copy.heading,
+        `<p style="margin:0 0 16px;">${this.escapeHtml(this.greeting(notice.name))}</p>
+                <p style="margin:0 0 16px;">${copy.intro}</p>
+                ${rows.length ? this.paymentRowsHtml(rows) : ''}
+                <p style="margin:0;">${copy.closing}</p>`,
+      ),
     });
   }
 }

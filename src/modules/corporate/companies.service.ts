@@ -1,6 +1,17 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
+import {
+  EMAIL_SERVICE,
+  type ApplicationDecision,
+  type EmailProvider,
+} from '../email/interfaces/email-provider.interface';
+import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { Company } from './entities/company.entity';
 import { Employee } from './entities/employee.entity';
 import {
@@ -43,6 +54,8 @@ export interface CreateCompanyInput {
 
 @Injectable()
 export class CompaniesService {
+  private readonly logger = new Logger(CompaniesService.name);
+
   constructor(
     @InjectRepository(Company)
     private readonly companiesRepository: Repository<Company>,
@@ -50,6 +63,8 @@ export class CompaniesService {
     private readonly employeesRepository: Repository<Employee>,
     private readonly cloudinaryService: CloudinaryService,
     private readonly commissionService: CommissionService,
+    @Inject(EMAIL_SERVICE)
+    private readonly emailService: EmailProvider,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -221,6 +236,7 @@ export class CompaniesService {
     const saved = await this.companiesRepository.save(company);
     // Assign a reference code on approval so it exists before the company asks.
     await this.ensureReferralCode(saved).catch(() => undefined);
+    await this.notifyDecision(saved, 'approved', null);
     return saved;
   }
 
@@ -228,7 +244,31 @@ export class CompaniesService {
     const company = await this.findById(id);
     company.approvalStatus = InstitutionApprovalStatus.REJECTED;
     company.rejectionReason = reason ?? null;
-    return this.companiesRepository.save(company);
+    const saved = await this.companiesRepository.save(company);
+    await this.notifyDecision(saved, 'rejected', saved.rejectionReason);
+    return saved;
+  }
+
+  /** Tells the company owner the outcome of their registration. A failed send never fails the review. */
+  private async notifyDecision(
+    company: Company,
+    decision: ApplicationDecision,
+    reason: string | null,
+  ): Promise<void> {
+    await notifySafely(this.logger, 'Registration decision', async () => {
+      const to = await resolveContactEmail(
+        this.companiesRepository.manager,
+        null,
+        company.ownerUserId,
+      );
+      if (!to) return;
+      await this.emailService.sendApplicationDecisionEmail(to, {
+        name: company.name,
+        applicationLabel: 'company registration',
+        decision,
+        reason,
+      });
+    });
   }
 
   async findAllAdmin(

@@ -42,6 +42,10 @@ export const envValidationSchema = Joi.object({
   DKIM_DOMAIN: Joi.string().allow('').default(''),
   DKIM_SELECTOR: Joi.string().allow('').default(''),
   DKIM_PRIVATE_KEY: Joi.string().allow('').default(''),
+  // Mailbox that receives admin alerts such as new payment proofs.
+  ADMIN_NOTIFICATION_EMAIL: Joi.string()
+    .email()
+    .default('info@studentsmartcardpak.com'),
 
   CORS_ORIGIN: Joi.string().default('https://studentsmartcardpak.com'),
   FRONTEND_URL: Joi.string().uri().optional(),

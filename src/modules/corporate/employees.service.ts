@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -33,8 +34,10 @@ import { UserRole } from '../users/enums/user-role.enum';
 import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import {
   EMAIL_SERVICE,
+  type ApplicationDecision,
   type EmailProvider,
 } from '../email/interfaces/email-provider.interface';
+import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { parseDateRange } from '../../common/utils/date-range.util';
 import type { Multer } from 'multer';
@@ -75,6 +78,8 @@ const DEFAULT_LIMIT = 15;
 
 @Injectable()
 export class EmployeesService {
+  private readonly logger = new Logger(EmployeesService.name);
+
   constructor(
     @InjectRepository(Employee)
     private readonly employeesRepository: Repository<Employee>,
@@ -493,7 +498,9 @@ export class EmployeesService {
     employee.reviewedByUserId = efuUserId;
     employee.reviewedAt = new Date();
     employee.reviewNote = null;
-    return this.grantCertificateAndCard(employee);
+    const saved = await this.grantCertificateAndCard(employee);
+    await this.notifyDecision(saved, 'approved', null);
+    return saved;
   }
 
   async rejectByEfu(efuUserId: string, id: string, reason?: string): Promise<Employee> {
@@ -509,6 +516,7 @@ export class EmployeesService {
       employee.card.verificationCodeExpiresAt = null;
       await this.cardsRepository.save(employee.card);
     }
+    await this.notifyDecision(saved, 'rejected', saved.reviewNote);
     return saved;
   }
 
@@ -522,7 +530,31 @@ export class EmployeesService {
     employee.reviewedByUserId = efuUserId;
     employee.reviewedAt = new Date();
     employee.reviewNote = reason;
-    return this.employeesRepository.save(employee);
+    const saved = await this.employeesRepository.save(employee);
+    await this.notifyDecision(saved, 'changes_requested', saved.reviewNote);
+    return saved;
+  }
+
+  /** Tells the applicant the outcome of a review. A failed send never fails the review. */
+  private async notifyDecision(
+    employee: Employee,
+    decision: ApplicationDecision,
+    reason: string | null,
+  ): Promise<void> {
+    await notifySafely(this.logger, 'Application decision', async () => {
+      const to = await resolveContactEmail(
+        this.employeesRepository.manager,
+        employee.email,
+        employee.userId,
+      );
+      if (!to) return;
+      await this.emailService.sendApplicationDecisionEmail(to, {
+        name: employee.fullName,
+        applicationLabel: 'Smart Card application',
+        decision,
+        reason,
+      });
+    });
   }
 
   /** Issues the certificate and (pending-verification) 16-digit card. */

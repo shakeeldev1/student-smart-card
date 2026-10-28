@@ -1,6 +1,17 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
+import {
+  EMAIL_SERVICE,
+  type ApplicationDecision,
+  type EmailProvider,
+} from '../email/interfaces/email-provider.interface';
+import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { Institution } from './entities/institution.entity';
 import { Student } from '../students/entities/student.entity';
 import {
@@ -42,6 +53,8 @@ export interface CreateInstitutionInput {
 
 @Injectable()
 export class InstitutionsService {
+  private readonly logger = new Logger(InstitutionsService.name);
+
   constructor(
     @InjectRepository(Institution)
     private readonly institutionsRepository: Repository<Institution>,
@@ -49,6 +62,8 @@ export class InstitutionsService {
     private readonly studentsRepository: Repository<Student>,
     private readonly cloudinaryService: CloudinaryService,
     private readonly commissionService: CommissionService,
+    @Inject(EMAIL_SERVICE)
+    private readonly emailService: EmailProvider,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -242,6 +257,7 @@ export class InstitutionsService {
     const saved = await this.institutionsRepository.save(institution);
     // Assign a reference code on approval so it exists before the school asks.
     await this.ensureReferralCode(saved).catch(() => undefined);
+    await this.notifyDecision(saved, 'approved', null);
     return saved;
   }
 
@@ -249,7 +265,31 @@ export class InstitutionsService {
     const institution = await this.findById(id);
     institution.approvalStatus = InstitutionApprovalStatus.REJECTED;
     institution.rejectionReason = reason ?? null;
-    return this.institutionsRepository.save(institution);
+    const saved = await this.institutionsRepository.save(institution);
+    await this.notifyDecision(saved, 'rejected', saved.rejectionReason);
+    return saved;
+  }
+
+  /** Tells the school owner the outcome of their registration. A failed send never fails the review. */
+  private async notifyDecision(
+    institution: Institution,
+    decision: ApplicationDecision,
+    reason: string | null,
+  ): Promise<void> {
+    await notifySafely(this.logger, 'Registration decision', async () => {
+      const to = await resolveContactEmail(
+        this.institutionsRepository.manager,
+        null,
+        institution.ownerUserId,
+      );
+      if (!to) return;
+      await this.emailService.sendApplicationDecisionEmail(to, {
+        name: institution.name,
+        applicationLabel: 'institution registration',
+        decision,
+        reason,
+      });
+    });
   }
 
   async findAllAdmin(

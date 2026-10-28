@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -29,6 +31,13 @@ import { PaymentStatus } from './enums/payment-status.enum';
 import { SubmitPaymentDto } from './dto/submit-payment.dto';
 import { UpdatePaymentSettingsDto } from './dto/update-payment-settings.dto';
 import { CommissionService } from '../commission/commission.service';
+import { User } from '../users/entities/user.entity';
+import { notifySafely } from '../email/notify.util';
+import { EMAIL_SERVICE } from '../email/interfaces/email-provider.interface';
+import type {
+  EmailProvider,
+  PaymentNotice,
+} from '../email/interfaces/email-provider.interface';
 
 export interface PaymentListFilters {
   status?: PaymentStatus;
@@ -36,8 +45,19 @@ export interface PaymentListFilters {
   limit?: string;
 }
 
+/** Who receives payment emails for a submission. */
+interface Payer {
+  email: string | null;
+  name: string;
+}
+
+/** Used when no specific person uploaded the proof and no contact is on file. */
+const NO_PAYER_CONTACT: Payer = { email: null, name: 'Applicant' };
+
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     @InjectRepository(Payment)
     private readonly paymentsRepository: Repository<Payment>,
@@ -55,7 +75,113 @@ export class PaymentsService {
     private readonly areaManagersRepository: Repository<AreaManager>,
     private readonly cloudinary: CloudinaryService,
     private readonly commissionService: CommissionService,
+    @InjectRepository(User)
+    private readonly usersRepository: Repository<User>,
+    @Inject(EMAIL_SERVICE)
+    private readonly emailService: EmailProvider,
   ) {}
+
+  // ---- Notifications (never fail the payment action itself) ----
+
+  /**
+   * Who gets payment emails: the logged-in account that uploaded the proof,
+   * otherwise the applicant's contact on file (public payment link).
+   */
+  private async resolvePayer(
+    uploaderUserId: string | null,
+    fallback: Payer,
+  ): Promise<Payer> {
+    if (uploaderUserId) {
+      const user = await this.usersRepository.findOne({
+        where: { id: uploaderUserId },
+        select: { email: true, name: true },
+      });
+      if (user) {
+        return { email: user.email, name: user.name };
+      }
+    }
+    return fallback;
+  }
+
+  /** Sends one notification; a failed send is logged, not thrown. */
+  private safely(label: string, send: () => Promise<void>): Promise<void> {
+    return notifySafely(this.logger, label, send);
+  }
+
+  private applicantName(payment: Payment): string {
+    return (
+      payment.student?.fullName ??
+      payment.individual?.fullName ??
+      payment.employee?.fullName ??
+      'Applicant'
+    );
+  }
+
+  /** Admin alert for every new proof, plus a receipt to the payer when known. */
+  private async notifyProofSubmitted(
+    payer: Payer,
+    applicantNames: string[],
+    amount: number,
+    reference: string | null,
+  ): Promise<void> {
+    const notice: PaymentNotice = {
+      payerName: payer.name,
+      payerEmail: payer.email,
+      applicantNames,
+      amount,
+      reference,
+      reason: null,
+    };
+    await this.safely('Admin payment alert', () =>
+      this.emailService.sendPaymentProofReceivedToAdmin(notice),
+    );
+    const to = payer.email;
+    if (to) {
+      await this.safely('Payment receipt', () =>
+        this.emailService.sendPaymentProofReceivedToPayer(to, notice),
+      );
+    }
+  }
+
+  /**
+   * Confirmed / rejected notice to each payer. A school batch gets one summary
+   * email listing its students, not one email per student.
+   */
+  private async notifyPayerOfDecision(
+    rows: Payment[],
+    decision: 'confirmed' | 'rejected',
+  ): Promise<void> {
+    const byPayer = new Map<string, Payment[]>();
+    for (const row of rows) {
+      if (!row.payerEmail) continue;
+      byPayer.set(row.payerEmail, [...(byPayer.get(row.payerEmail) ?? []), row]);
+    }
+
+    for (const [to, group] of byPayer) {
+      const notice: PaymentNotice = {
+        payerName: group[0].payerName ?? '',
+        payerEmail: to,
+        applicantNames: group.map((row) => this.applicantName(row)),
+        amount: group.reduce((sum, row) => sum + row.amount, 0),
+        reference: group[0].reference,
+        reason: group[0].rejectionReason,
+      };
+      await this.safely(`Payment ${decision}`, () =>
+        decision === 'confirmed'
+          ? this.emailService.sendPaymentConfirmedToPayer(to, notice)
+          : this.emailService.sendPaymentRejectedToPayer(to, notice),
+      );
+    }
+  }
+
+  /** Public tracking responses must not expose who paid. */
+  private publicPayment(payment: Payment | null): Partial<Payment> | null {
+    if (!payment) return null;
+    const view: Partial<Payment> = { ...payment };
+    delete view.payerEmail;
+    delete view.payerName;
+    return view;
+  }
 
   // ---- Settings (admin-managed bank details + QR) ----
 
@@ -172,7 +298,20 @@ export class PaymentsService {
       throw new ForbiddenException('This student does not belong to your school');
     }
     const amount = this.requireFee(student.productVariant);
-    return this.upsert({ studentId }, student.productVariant as number, amount, dto, file);
+    const payer = await this.resolvePayer(actor.role === UserRole.ADMIN ? null : actor.sub, {
+      email: student.email,
+      name: student.fullName,
+    });
+    const payment = await this.upsert(
+      { studentId },
+      student.productVariant as number,
+      amount,
+      dto,
+      file,
+      payer,
+    );
+    await this.notifyProofSubmitted(payer, [student.fullName], payment.amount, payment.reference);
+    return payment;
   }
 
   async submitForIndividual(
@@ -185,13 +324,20 @@ export class PaymentsService {
       throw new NotFoundException('No application found for this account');
     }
     const amount = this.requireFee(individual.productVariant);
-    return this.upsert(
+    const payer = await this.resolvePayer(userId, {
+      email: individual.email,
+      name: individual.fullName,
+    });
+    const payment = await this.upsert(
       { individualId: individual.id },
       individual.productVariant as number,
       amount,
       dto,
       file,
+      payer,
     );
+    await this.notifyProofSubmitted(payer, [individual.fullName], payment.amount, payment.reference);
+    return payment;
   }
 
   async submitForEmployee(
@@ -211,7 +357,20 @@ export class PaymentsService {
       throw new ForbiddenException('This employee does not belong to your company');
     }
     const amount = this.requireFee(employee.productVariant);
-    return this.upsert({ employeeId }, employee.productVariant as number, amount, dto, file);
+    const payer = await this.resolvePayer(actor.role === UserRole.ADMIN ? null : actor.sub, {
+      email: employee.email,
+      name: employee.fullName,
+    });
+    const payment = await this.upsert(
+      { employeeId },
+      employee.productVariant as number,
+      amount,
+      dto,
+      file,
+      payer,
+    );
+    await this.notifyProofSubmitted(payer, [employee.fullName], payment.amount, payment.reference);
+    return payment;
   }
 
   private requireFee(variant: number | null): number {
@@ -239,22 +398,26 @@ export class PaymentsService {
   ): Promise<Payment> {
     let key: { studentId?: string; individualId?: string; employeeId?: string };
     let variant: number | null;
+    let contact: Payer;
 
     if (kind === 'student') {
       const student = await this.studentsRepository.findOne({ where: { id } });
       if (!student) throw new NotFoundException('Student not found');
       key = { studentId: id };
       variant = student.productVariant;
+      contact = { email: student.email, name: student.fullName };
     } else if (kind === 'individual') {
       const individual = await this.individualsRepository.findOne({ where: { id } });
       if (!individual) throw new NotFoundException('Individual not found');
       key = { individualId: id };
       variant = individual.productVariant;
+      contact = { email: individual.email, name: individual.fullName };
     } else {
       const employee = await this.employeesRepository.findOne({ where: { id } });
       if (!employee) throw new NotFoundException('Employee not found');
       key = { employeeId: id };
       variant = employee.productVariant;
+      contact = { email: employee.email, name: employee.fullName };
     }
 
     const amount = this.requireFee(variant);
@@ -276,8 +439,13 @@ export class PaymentsService {
     payment.reviewedByUserId = adminId;
     payment.reviewedAt = new Date();
     payment.rejectionReason = null;
+    if (!payment.payerEmail) {
+      payment.payerEmail = contact.email;
+      payment.payerName = contact.name;
+    }
     const saved = await this.paymentsRepository.save(payment);
     await this.commissionService.recordForPayment(saved);
+    await this.notifyPayerOfDecision([await this.findByIdOrThrow(saved.id)], 'confirmed');
     return saved;
   }
 
@@ -287,6 +455,7 @@ export class PaymentsService {
     amount: number,
     dto: SubmitPaymentDto,
     file: Multer.File,
+    payer: Payer,
   ): Promise<Payment> {
     const uploaded = await this.cloudinary.uploadBuffer(
       file.buffer,
@@ -298,6 +467,7 @@ export class PaymentsService {
       proofImagePublicId: uploaded.publicId,
       reference: dto.reference ?? null,
       batchId: null,
+      payer,
     });
   }
 
@@ -315,6 +485,7 @@ export class PaymentsService {
       proofImagePublicId: string | null;
       reference: string | null;
       batchId: string | null;
+      payer: Payer;
     },
   ): Promise<Payment> {
     const existing = await this.paymentsRepository.findOne({ where: key });
@@ -342,6 +513,8 @@ export class PaymentsService {
       existing.reviewedByUserId = null;
       existing.reviewedAt = null;
       existing.rejectionReason = null;
+      existing.payerEmail = proof.payer.email;
+      existing.payerName = proof.payer.name;
       return this.paymentsRepository.save(existing);
     }
 
@@ -356,6 +529,8 @@ export class PaymentsService {
         proofImagePublicId: proof.proofImagePublicId,
         reference: proof.reference,
         batchId: proof.batchId,
+        payerEmail: proof.payer.email,
+        payerName: proof.payer.name,
       }),
     );
   }
@@ -469,6 +644,11 @@ export class PaymentsService {
     );
     const batchId = randomUUID();
 
+    const payer = await this.resolvePayer(
+      actor.role === UserRole.ADMIN ? null : actor.sub,
+      NO_PAYER_CONTACT,
+    );
+
     let totalAmount = 0;
     for (const { student, amount } of payable) {
       await this.upsertWithProof({ studentId: student.id }, student.productVariant as number, amount, {
@@ -476,15 +656,25 @@ export class PaymentsService {
         proofImagePublicId: uploaded.publicId,
         reference: reference ?? null,
         batchId,
+        payer,
       });
       totalAmount += amount;
     }
 
+    await this.notifyProofSubmitted(
+      payer,
+      payable.map(({ student }) => student.fullName),
+      totalAmount,
+      reference ?? null,
+    );
     return { batchId, count: payable.length, totalAmount };
   }
 
   async confirmBatch(batchId: string, adminId: string): Promise<{ count: number }> {
-    const rows = await this.paymentsRepository.find({ where: { batchId } });
+    const rows = await this.paymentsRepository.find({
+      where: { batchId },
+      relations: { student: true, individual: true, employee: true },
+    });
     if (rows.length === 0) {
       throw new NotFoundException('Payment batch not found');
     }
@@ -509,18 +699,24 @@ export class PaymentsService {
     for (const payment of confirmed) {
       await this.commissionService.recordForPayment(payment);
     }
+    await this.notifyPayerOfDecision(confirmed, 'confirmed');
     return { count };
   }
 
   async rejectBatch(batchId: string, adminId: string, reason?: string): Promise<{ count: number }> {
-    const rows = await this.paymentsRepository.find({ where: { batchId } });
+    const rows = await this.paymentsRepository.find({
+      where: { batchId },
+      relations: { student: true, individual: true, employee: true },
+    });
     if (rows.length === 0) {
       throw new NotFoundException('Payment batch not found');
     }
     let count = 0;
+    const rejected: Payment[] = [];
     // Atomic: a mid-loop failure must not leave a batch half-rejected.
     await this.paymentsRepository.manager.transaction(async (manager) => {
       count = 0;
+      rejected.length = 0;
       for (const payment of rows) {
         if (payment.status !== PaymentStatus.PENDING) continue;
         payment.status = PaymentStatus.REJECTED;
@@ -528,9 +724,11 @@ export class PaymentsService {
         payment.reviewedAt = new Date();
         payment.rejectionReason = reason ?? null;
         await manager.save(payment);
+        rejected.push(payment);
         count += 1;
       }
     });
+    await this.notifyPayerOfDecision(rejected, 'rejected');
     return { count };
   }
 
@@ -629,6 +827,11 @@ export class PaymentsService {
     );
     const batchId = randomUUID();
 
+    const payer = await this.resolvePayer(
+      actor.role === UserRole.ADMIN ? null : actor.sub,
+      NO_PAYER_CONTACT,
+    );
+
     let totalAmount = 0;
     for (const { employee, amount } of payable) {
       await this.upsertWithProof(
@@ -640,11 +843,18 @@ export class PaymentsService {
           proofImagePublicId: uploaded.publicId,
           reference: reference ?? null,
           batchId,
+          payer,
         },
       );
       totalAmount += amount;
     }
 
+    await this.notifyProofSubmitted(
+      payer,
+      payable.map(({ employee }) => employee.fullName),
+      totalAmount,
+      reference ?? null,
+    );
     return { batchId, count: payable.length, totalAmount };
   }
 
@@ -662,7 +872,7 @@ export class PaymentsService {
       certificateIssued: boolean;
       card: { cardNumber: string; status: string } | null;
     };
-    payment: Payment | null;
+    payment: Partial<Payment> | null;
     settings: PaymentSettings;
     fee: number | null;
   }> {
@@ -689,7 +899,7 @@ export class PaymentsService {
             ? { cardNumber: student.card.cardNumber, status: student.card.status }
             : null,
         },
-        payment,
+        payment: this.publicPayment(payment),
         settings,
         fee: registrationFeeForVariant(student.productVariant),
       };
@@ -716,7 +926,7 @@ export class PaymentsService {
             ? { cardNumber: employee.card.cardNumber, status: employee.card.status }
             : null,
         },
-        payment,
+        payment: this.publicPayment(payment),
         settings,
         fee: registrationFeeForVariant(employee.productVariant),
       };
@@ -733,12 +943,32 @@ export class PaymentsService {
     const student = await this.studentsRepository.findOne({ where: { publicToken: token } });
     if (student) {
       const amount = this.requireFee(student.productVariant);
-      return this.upsert({ studentId: student.id }, student.productVariant as number, amount, dto, file);
+      const payer: Payer = { email: student.email, name: student.fullName };
+      const payment = await this.upsert(
+        { studentId: student.id },
+        student.productVariant as number,
+        amount,
+        dto,
+        file,
+        payer,
+      );
+      await this.notifyProofSubmitted(payer, [student.fullName], payment.amount, payment.reference);
+      return payment;
     }
     const employee = await this.employeesRepository.findOne({ where: { publicToken: token } });
     if (employee) {
       const amount = this.requireFee(employee.productVariant);
-      return this.upsert({ employeeId: employee.id }, employee.productVariant as number, amount, dto, file);
+      const payer: Payer = { email: employee.email, name: employee.fullName };
+      const payment = await this.upsert(
+        { employeeId: employee.id },
+        employee.productVariant as number,
+        amount,
+        dto,
+        file,
+        payer,
+      );
+      await this.notifyProofSubmitted(payer, [employee.fullName], payment.amount, payment.reference);
+      return payment;
     }
     throw new NotFoundException('This link is invalid or has expired.');
   }
@@ -787,6 +1017,7 @@ export class PaymentsService {
     const saved = await this.paymentsRepository.save(payment);
     // Freeze the partner commission at the rate in force right now.
     await this.commissionService.recordForPayment(saved);
+    await this.notifyPayerOfDecision([saved], 'confirmed');
     return saved;
   }
 
@@ -799,7 +1030,9 @@ export class PaymentsService {
     payment.reviewedByUserId = adminId;
     payment.reviewedAt = new Date();
     payment.rejectionReason = reason ?? null;
-    return this.paymentsRepository.save(payment);
+    const saved = await this.paymentsRepository.save(payment);
+    await this.notifyPayerOfDecision([saved], 'rejected');
+    return saved;
   }
 
   /**

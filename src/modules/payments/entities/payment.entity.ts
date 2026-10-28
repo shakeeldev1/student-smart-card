@@ -83,6 +83,16 @@ export class Payment {
   @Column({ type: 'varchar', nullable: true })
   reference: string | null;
 
+  /**
+   * Who gets payment emails for this row, snapshotted at submission: the account
+   * that uploaded the proof, or the applicant's contact for a public-link payment.
+   */
+  @Column({ type: 'varchar', nullable: true })
+  payerEmail: string | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  payerName: string | null;
+
   @Column({ type: 'uuid', nullable: true })
   reviewedByUserId: string | null;
 

@@ -1,11 +1,19 @@
 import {
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import {
+  EMAIL_SERVICE,
+  type ApplicationDecision,
+  type EmailProvider,
+} from '../email/interfaces/email-provider.interface';
+import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { UserRole } from '../users/enums/user-role.enum';
 import { CreateInternshipApplicationDto } from './dto/create-internship-application.dto';
@@ -26,9 +34,13 @@ export interface InternshipDocumentPaths {
 
 @Injectable()
 export class InternshipsService {
+  private readonly logger = new Logger(InternshipsService.name);
+
   constructor(
     @InjectRepository(InternshipApplication)
     private readonly internshipRepository: Repository<InternshipApplication>,
+    @Inject(EMAIL_SERVICE)
+    private readonly emailService: EmailProvider,
   ) {}
 
   async create(
@@ -112,7 +124,9 @@ export class InternshipsService {
     application.reviewedByUserId = operatorId;
     application.reviewedAt = new Date();
     application.reviewNote = null;
-    return this.internshipRepository.save(application);
+    const saved = await this.internshipRepository.save(application);
+    await this.notifyDecision(saved, 'approved', null);
+    return saved;
   }
 
   async reject(
@@ -125,7 +139,9 @@ export class InternshipsService {
     application.reviewedByUserId = operatorId;
     application.reviewedAt = new Date();
     application.reviewNote = reason ?? null;
-    return this.internshipRepository.save(application);
+    const saved = await this.internshipRepository.save(application);
+    await this.notifyDecision(saved, 'rejected', saved.reviewNote);
+    return saved;
   }
 
   async requestChanges(
@@ -138,7 +154,31 @@ export class InternshipsService {
     application.reviewedByUserId = operatorId;
     application.reviewedAt = new Date();
     application.reviewNote = reason;
-    return this.internshipRepository.save(application);
+    const saved = await this.internshipRepository.save(application);
+    await this.notifyDecision(saved, 'changes_requested', saved.reviewNote);
+    return saved;
+  }
+
+  /** Tells the applicant the outcome of a review. A failed send never fails the review. */
+  private async notifyDecision(
+    application: InternshipApplication,
+    decision: ApplicationDecision,
+    reason: string | null,
+  ): Promise<void> {
+    await notifySafely(this.logger, 'Internship decision', async () => {
+      const to = await resolveContactEmail(
+        this.internshipRepository.manager,
+        application.emailAddress,
+        null,
+      );
+      if (!to) return;
+      await this.emailService.sendApplicationDecisionEmail(to, {
+        name: application.fullName,
+        applicationLabel: 'internship application',
+        decision,
+        reason,
+      });
+    });
   }
 
   private async findByIdOrThrow(id: string): Promise<InternshipApplication> {

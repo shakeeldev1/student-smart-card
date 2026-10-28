@@ -3,6 +3,7 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -25,8 +26,10 @@ import {
 } from '../cards/card-verification.util';
 import {
   EMAIL_SERVICE,
+  type ApplicationDecision,
   type EmailProvider,
 } from '../email/interfaces/email-provider.interface';
+import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { CardsService } from '../cards/cards.service';
 import { CommissionService } from '../commission/commission.service';
@@ -51,6 +54,8 @@ function calculateAge(dateOfBirth: string): number {
 
 @Injectable()
 export class IndividualsService {
+  private readonly logger = new Logger(IndividualsService.name);
+
   constructor(
     @InjectRepository(Individual)
     private readonly individualsRepository: Repository<Individual>,
@@ -413,7 +418,9 @@ export class IndividualsService {
     await this.individualsRepository.save(individual);
     // Approval issues the certificate and (pending-verification) card right
     // away, matching the student flow — no approved holder without a card.
-    return this.issueCertificate(individual.id);
+    const approved = await this.issueCertificate(individual.id);
+    await this.notifyDecision(approved, 'approved', null);
+    return approved;
   }
 
   async reject(
@@ -433,7 +440,9 @@ export class IndividualsService {
       individual.card.verificationCodeExpiresAt = null;
       await this.cardsRepository.save(individual.card);
     }
-    return this.individualsRepository.save(individual);
+    const saved = await this.individualsRepository.save(individual);
+    await this.notifyDecision(saved, 'rejected', saved.reviewNote);
+    return saved;
   }
 
   async requestChanges(
@@ -446,7 +455,31 @@ export class IndividualsService {
     individual.reviewedByUserId = operatorId;
     individual.reviewedAt = new Date();
     individual.reviewNote = reason;
-    return this.individualsRepository.save(individual);
+    const saved = await this.individualsRepository.save(individual);
+    await this.notifyDecision(saved, 'changes_requested', saved.reviewNote);
+    return saved;
+  }
+
+  /** Tells the applicant the outcome of a review. A failed send never fails the review. */
+  private async notifyDecision(
+    individual: Individual,
+    decision: ApplicationDecision,
+    reason: string | null,
+  ): Promise<void> {
+    await notifySafely(this.logger, 'Application decision', async () => {
+      const to = await resolveContactEmail(
+        this.individualsRepository.manager,
+        individual.email,
+        individual.userId,
+      );
+      if (!to) return;
+      await this.emailService.sendApplicationDecisionEmail(to, {
+        name: individual.fullName,
+        applicationLabel: 'Smart Card application',
+        decision,
+        reason,
+      });
+    });
   }
 
   async issueCertificate(id: string): Promise<Individual> {
