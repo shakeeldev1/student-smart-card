@@ -499,6 +499,8 @@ export class EfuService {
     const qb = this.studentsRepository
       .createQueryBuilder('student')
       .leftJoinAndSelect('student.institution', 'institution')
+      .leftJoinAndSelect('student.section', 'section')
+      .leftJoinAndSelect('student.card', 'card')
       .orderBy('student.createdAt', 'DESC');
 
     if (from) qb.andWhere('student.createdAt >= :from', { from });
@@ -509,26 +511,62 @@ export class EfuService {
     return toCsv(
       [
         'Full Name',
+        'Father Name',
         'B-Form Number',
+        'Roll Number',
+        'Date of Birth',
+        'Gender',
         'Class',
+        'Section',
         'School',
+        'Contact',
+        'Province',
+        'Region',
+        'District',
+        'Tehsil',
         'Guardian Name',
+        'Guardian Relationship',
+        'Guardian CNIC',
         'Guardian Mobile',
-        'Status',
+        'Guardian Email',
+        'Guardian City',
+        'Guardian Address',
+        'Plan Variant',
+        'Application Status',
         'Certificate Issued',
         'Certificate Number',
+        'Card Number',
+        'Card Status',
         'Registered At',
       ],
       students.map((s) => [
         s.fullName,
+        s.fatherName,
         s.bFormNumber,
+        s.rollNumber ?? '',
+        s.dateOfBirth,
+        s.gender,
         s.className,
+        s.section?.name ?? '',
         s.institution?.name ?? s.institutionNameFreeText ?? '',
+        s.contactNumber ?? '',
+        s.province ?? '',
+        s.region ?? '',
+        s.district ?? '',
+        s.tehsil ?? '',
         s.guardianName,
+        s.guardianRelationship,
+        s.guardianCnic,
         s.guardianMobile ?? '',
+        s.guardianEmail ?? '',
+        s.guardianCity ?? '',
+        s.guardianAddress ?? '',
+        s.productVariant ?? '',
         s.status,
         s.certificateIssued ? 'Yes' : 'No',
         s.certificateNumber ?? '',
+        s.card?.cardNumber ?? '',
+        s.card?.status ?? '',
         s.createdAt.toISOString(),
       ]),
     );
