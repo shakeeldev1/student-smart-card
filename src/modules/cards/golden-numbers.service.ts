@@ -40,21 +40,21 @@ export class GoldenNumbersService {
     return { assigned, assignedCount: assigned.length, examples: GOLDEN_EXAMPLES };
   }
 
-  /** Is this suffix a golden pattern, and is it still free to give out? */
+  /** Is this 8-digit suffix free to give out (not assigned, not used by any card)? */
   async validate(suffixRaw: string) {
     const suffix = this.normalize(suffixRaw);
-    const isGolden = isGoldenSuffix(suffix);
-    if (!isGolden) {
-      return { suffix, isGolden: false, available: false, reason: 'Not a golden pattern' };
+    if (!/^\d{8}$/.test(suffix)) {
+      throw new BadRequestException('Enter exactly 8 digits.');
     }
+    const isGolden = isGoldenSuffix(suffix);
     const taken = await this.goldenRepository.findOne({ where: { suffix } });
     if (taken) {
-      return { suffix, isGolden: true, available: false, reason: 'Already assigned' };
+      return { suffix, isGolden, available: false, reason: 'Already assigned' };
     }
     if (await this.anyCardEndsWith(suffix)) {
-      return { suffix, isGolden: true, available: false, reason: 'A card already uses this number' };
+      return { suffix, isGolden, available: false, reason: 'A card already uses this number' };
     }
-    return { suffix, isGolden: true, available: true, reason: null };
+    return { suffix, isGolden, available: true, reason: null };
   }
 
   /** Holder info for a card number, so the admin can confirm before assigning. */
@@ -79,10 +79,10 @@ export class GoldenNumbersService {
   ): Promise<GoldenCardNumber> {
     const cardNumber = this.normalize(cardNumberRaw);
     const suffix = this.normalize(suffixRaw);
-
-    if (!isGoldenSuffix(suffix)) {
-      throw new BadRequestException('That is not a golden card number.');
+    if (!/^\d{8}$/.test(suffix)) {
+      throw new BadRequestException('Enter exactly 8 digits.');
     }
+
     const existingGolden = await this.goldenRepository.findOne({ where: { suffix } });
     if (existingGolden) {
       throw new ConflictException('This golden number is already assigned to someone.');
