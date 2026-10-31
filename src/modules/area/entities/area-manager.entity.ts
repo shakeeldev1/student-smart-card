@@ -33,8 +33,8 @@ export class AreaManager {
   @Column({ type: 'varchar' })
   level: AreaLevel;
 
-  @Column({ type: 'varchar' })
-  province: string;
+  @Column({ type: 'varchar', nullable: true })
+  province: string | null;
 
   @Column({ type: 'varchar', nullable: true })
   region: string | null;

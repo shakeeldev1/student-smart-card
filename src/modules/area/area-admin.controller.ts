@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
@@ -12,7 +13,9 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { UserRole } from '../users/enums/user-role.enum';
+import { AreaLevel } from './enums/area-level.enum';
 import { AreaService } from './area.service';
 import { CreateAreaManagerDto } from './dto/create-area-manager.dto';
 import { UpdateAreaManagerDto } from './dto/update-area-manager.dto';
@@ -64,12 +67,22 @@ export class AreaAdminController {
   }
 
   @Post()
-  create(@Body() dto: CreateAreaManagerDto) {
+  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateAreaManagerDto) {
+    if (dto.level === AreaLevel.COUNTRY && user.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only a super admin can create the country-level franchise.');
+    }
     return this.areaService.createAreaManager(dto);
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: UpdateAreaManagerDto) {
+  update(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() dto: UpdateAreaManagerDto,
+  ) {
+    if (dto.level === AreaLevel.COUNTRY && user.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only a super admin can set the country-level franchise.');
+    }
     return this.areaService.updateAreaManager(id, dto);
   }
 

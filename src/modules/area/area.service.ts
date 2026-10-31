@@ -41,7 +41,7 @@ type GeoColumn = 'province' | 'region' | 'district' | 'tehsil';
 
 export interface AreaScope {
   level: AreaLevel;
-  province: string;
+  province: string | null;
   region: string | null;
   district: string | null;
   tehsil: string | null;
@@ -127,9 +127,11 @@ export class AreaService {
     alias: string,
     scope: AreaScope,
   ): void {
-    qb.andWhere(`${alias}.province = :scopeProvince`, {
-      scopeProvince: scope.province,
-    });
+    if (scope.province) {
+      qb.andWhere(`${alias}.province = :scopeProvince`, {
+        scopeProvince: scope.province,
+      });
+    }
     if (scope.region) {
       qb.andWhere(`${alias}.region = :scopeRegion`, { scopeRegion: scope.region });
     }
@@ -864,7 +866,7 @@ export class AreaService {
 
   private validateAreaFields(dto: {
     level: AreaLevel;
-    province: string;
+    province?: string;
     region?: string;
     district?: string;
     tehsil?: string;
@@ -907,6 +909,16 @@ export class AreaService {
   async createAreaManager(dto: CreateAreaManagerDto) {
     this.validateAreaFields(dto);
 
+    if (dto.level === AreaLevel.COUNTRY) {
+      const existingCountry = await this.managersRepository.findOne({
+        where: { level: AreaLevel.COUNTRY },
+        select: { id: true },
+      });
+      if (existingCountry) {
+        throw new ConflictException('A country-level franchise already exists.');
+      }
+    }
+
     const email = dto.email.toLowerCase();
     const existing = await this.usersService.findByEmail(email);
     if (existing) {
@@ -940,7 +952,7 @@ export class AreaService {
     const manager = this.managersRepository.create({
       userId: user.id,
       level: dto.level,
-      province: dto.province,
+      province: dto.level === AreaLevel.COUNTRY ? null : (dto.province ?? null),
       region: dto.region ?? null,
       district: dto.district ?? null,
       tehsil: dto.tehsil ?? null,
@@ -1024,9 +1036,18 @@ export class AreaService {
     // partial contact-only edits never clear the area.
     if (dto.level !== undefined) {
       const nextLevel = dto.level;
+      if (nextLevel === AreaLevel.COUNTRY) {
+        const otherCountry = await this.managersRepository.findOne({
+          where: { level: AreaLevel.COUNTRY },
+          select: { id: true },
+        });
+        if (otherCountry && otherCountry.id !== manager.id) {
+          throw new ConflictException('A country-level franchise already exists.');
+        }
+      }
       const nextArea = {
         level: nextLevel,
-        province: dto.province ?? manager.province,
+        province: dto.province ?? manager.province ?? undefined,
         region: dto.region ?? manager.region ?? undefined,
         district: dto.district ?? manager.district ?? undefined,
         tehsil: dto.tehsil ?? manager.tehsil ?? undefined,
@@ -1036,7 +1057,7 @@ export class AreaService {
       // with a stale deeper value.
       const keep = requiredAreaColumns(nextLevel);
       manager.level = nextLevel;
-      manager.province = nextArea.province;
+      manager.province = nextLevel === AreaLevel.COUNTRY ? null : (nextArea.province ?? null);
       manager.region = keep.includes('region') ? nextArea.region ?? null : null;
       manager.district = keep.includes('district')
         ? nextArea.district ?? null

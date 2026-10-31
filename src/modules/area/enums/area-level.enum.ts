@@ -5,10 +5,12 @@
  *   region    -> province + region
  *   district  -> province + region + district
  *   tehsil    -> province + region + district + tehsil
+ *   country   -> nothing (covers all of Pakistan; at most one exists)
  * Stored as a plain varchar (not a DB enum) so no extra enum migration is
  * needed and new tiers can be added without an ALTER TYPE.
  */
 export enum AreaLevel {
+  COUNTRY = 'country',
   PROVINCE = 'province',
   REGION = 'region',
   DISTRICT = 'district',
@@ -16,6 +18,7 @@ export enum AreaLevel {
 }
 
 export const AREA_LEVELS: AreaLevel[] = [
+  AreaLevel.COUNTRY,
   AreaLevel.PROVINCE,
   AreaLevel.REGION,
   AreaLevel.DISTRICT,
@@ -27,6 +30,8 @@ export function requiredAreaColumns(level: AreaLevel): Array<
   'province' | 'region' | 'district' | 'tehsil'
 > {
   switch (level) {
+    case AreaLevel.COUNTRY:
+      return [];
     case AreaLevel.PROVINCE:
       return ['province'];
     case AreaLevel.REGION:
@@ -43,6 +48,8 @@ export function requiredAreaColumns(level: AreaLevel): Array<
 /** The tier immediately below `level`, or null if `level` is the lowest. */
 export function childLevel(level: AreaLevel): AreaLevel | null {
   switch (level) {
+    case AreaLevel.COUNTRY:
+      return AreaLevel.PROVINCE;
     case AreaLevel.PROVINCE:
       return AreaLevel.REGION;
     case AreaLevel.REGION:

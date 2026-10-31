@@ -113,6 +113,7 @@ export class IndividualsService {
     // (IND-…) — crediting that individual + their district. Exactly one applies.
     let franchiseId: string | null = null;
     let referredByIndividualId: string | null = null;
+    let rootFranchiseId: string | null = null;
     const code = dto.franchiseCode?.trim();
     if (code) {
       const franchise = await this.areaManagersRepository.findOne({
@@ -120,6 +121,7 @@ export class IndividualsService {
       });
       if (franchise) {
         franchiseId = franchise.id;
+        rootFranchiseId = franchise.id;
       } else {
         const referrer = await this.individualsRepository.findOne({
           where: { referralCode: code },
@@ -131,6 +133,7 @@ export class IndividualsService {
           );
         }
         referredByIndividualId = referrer.id;
+        rootFranchiseId = await this.commissionService.resolveRootFranchiseId(referrer.id);
       }
     }
 
@@ -138,6 +141,7 @@ export class IndividualsService {
       userId,
       franchiseId,
       referredByIndividualId,
+      rootFranchiseId,
       fullName: dto.fullName,
       fatherName: dto.fatherName ?? null,
       dateOfBirth: dto.dateOfBirth,

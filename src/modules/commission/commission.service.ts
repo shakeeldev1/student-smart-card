@@ -128,6 +128,36 @@ export class CommissionService {
   // ---------------------------------------------------------------------------
 
   /**
+   * A district manager earns the override only on registrations confirmed on or
+   * after the manager was created. A missing confirmation date never qualifies.
+   */
+  private isActiveAt(managerCreatedAt: Date, confirmedAt: Date | null | undefined): boolean {
+    return Boolean(confirmedAt) && managerCreatedAt.getTime() <= new Date(confirmedAt as Date).getTime();
+  }
+
+  /**
+   * The franchise that started an individual's referral chain: the stored root,
+   * or — for legacy rows — the franchise found by walking up the chain. Null when
+   * the chain never reaches a franchise.
+   */
+  async resolveRootFranchiseId(individualId: string | null | undefined): Promise<string | null> {
+    const visited = new Set<string>();
+    let currentId = individualId ?? null;
+    while (currentId && !visited.has(currentId) && visited.size < 25) {
+      visited.add(currentId);
+      const row = await this.individualsRepository.findOne({
+        where: { id: currentId },
+        select: { id: true, franchiseId: true, referredByIndividualId: true, rootFranchiseId: true },
+      });
+      if (!row) return null;
+      if (row.rootFranchiseId) return row.rootFranchiseId;
+      if (row.franchiseId) return row.franchiseId;
+      currentId = row.referredByIndividualId;
+    }
+    return null;
+  }
+
+  /**
    * Freeze the commission on a just-confirmed payment. Idempotent: does nothing
    * if the payment isn't confirmed, is already recorded, or isn't attributed to
    * a partner. Safe to call after every confirm path (single / batch / cash).
@@ -200,9 +230,9 @@ export class CommissionService {
           region: geo.region,
           district: geo.district,
         },
-        select: { id: true },
+        select: { id: true, createdAt: true },
       });
-      if (manager) {
+      if (manager && this.isActiveAt(manager.createdAt, payment.reviewedAt)) {
         payment.areaManagerId = manager.id;
         payment.areaCommissionAmount = await this.getRate(areaRateKey, variant);
         dirty = true;
@@ -212,8 +242,9 @@ export class CommissionService {
     // Automatic individual-to-individual referral. Fires only when the referee is
     // an individual who signed up with ANOTHER individual's referral code (so no
     // franchise commission was credited above — the two are mutually exclusive at
-    // signup). The individual referrer earns referral_individual; their district
-    // earns a separate geographic override (referral_district).
+    // signup). The direct referrer earns referral_individual. The district
+    // franchise that started the chain earns referral_district, and only if it is
+    // a district-level manager that existed when the payment was confirmed.
     if (payment.individualId && payment.referralCommissionAmount == null) {
       const referee = await this.individualsRepository.findOne({
         where: { id: payment.individualId },
@@ -229,33 +260,20 @@ export class CommissionService {
         dirty = true;
 
         if (payment.referralDistrictAmount == null) {
-          const referrer = await this.individualsRepository.findOne({
-            where: { id: referee.referredByIndividualId },
-            select: {
-              id: true,
-              province: true,
-              region: true,
-              district: true,
-            },
-          });
-          if (referrer?.province && referrer?.region && referrer?.district) {
-            const district = await this.areaManagersRepository.findOne({
-              where: {
-                level: AreaLevel.DISTRICT,
-                province: referrer.province,
-                region: referrer.region,
-                district: referrer.district,
-              },
-              select: { id: true },
-            });
-            if (district) {
-              payment.referralDistrictPartnerId = district.id;
-              payment.referralDistrictAmount = await this.getRate(
-                'referral_district',
-                variant,
-              );
-              dirty = true;
-            }
+          const rootId = await this.resolveRootFranchiseId(referee.referredByIndividualId);
+          const root = rootId
+            ? await this.areaManagersRepository.findOne({
+                where: { id: rootId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
+                select: { id: true, createdAt: true },
+              })
+            : null;
+          if (root && this.isActiveAt(root.createdAt, payment.reviewedAt)) {
+            payment.referralDistrictPartnerId = root.id;
+            payment.referralDistrictAmount = await this.getRate(
+              'referral_district',
+              variant,
+            );
+            dirty = true;
           }
         }
       }

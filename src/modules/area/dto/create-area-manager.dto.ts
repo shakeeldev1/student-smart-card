@@ -27,9 +27,10 @@ export class CreateAreaManagerDto {
   @IsEnum(AreaLevel)
   level: AreaLevel;
 
+  @IsOptional()
   @IsString()
   @MinLength(1)
-  province: string;
+  province?: string;
 
   @IsOptional()
   @IsString()

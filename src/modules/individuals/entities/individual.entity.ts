@@ -82,6 +82,15 @@ export class Individual {
   @Column({ type: 'uuid', nullable: true })
   referredByIndividualId: string | null;
 
+  /**
+   * The district franchise that started this person's referral chain (the
+   * franchise whose code the chain's first person used). Set at signup; null for
+   * legacy rows, which are resolved by walking the chain at payment time.
+   */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  rootFranchiseId: string | null;
+
   @Column({ type: 'varchar', nullable: true })
   contactNumber: string | null;
 

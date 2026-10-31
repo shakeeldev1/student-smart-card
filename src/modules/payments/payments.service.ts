@@ -1131,8 +1131,8 @@ export class PaymentsService {
       payment.referralDistrictPartnerId = null;
       payment.referralDistrictAmount = null;
     } else {
-      // Individual referral — the individual earns, and their district earns a
-      // geographic override.
+      // Individual referral — the individual earns, and the district franchise
+      // that started the referral chain earns the district override.
       const referrer = referrerIndividual as Individual;
       payment.referralChannel = CommissionChannel.REFERRAL_INDIVIDUAL;
       payment.referralPartnerId = referrer.id;
@@ -1143,23 +1143,19 @@ export class PaymentsService {
 
       payment.referralDistrictPartnerId = null;
       payment.referralDistrictAmount = null;
-      if (referrer.province && referrer.region && referrer.district) {
-        const district = await this.areaManagersRepository.findOne({
-          where: {
-            level: AreaLevel.DISTRICT,
-            province: referrer.province,
-            region: referrer.region,
-            district: referrer.district,
-          },
-          select: { id: true },
-        });
-        if (district) {
-          payment.referralDistrictPartnerId = district.id;
-          payment.referralDistrictAmount = await this.commissionService.getRate(
-            'referral_district',
-            payment.productVariant,
-          );
-        }
+      const rootId = await this.commissionService.resolveRootFranchiseId(referrer.id);
+      const root = rootId
+        ? await this.areaManagersRepository.findOne({
+            where: { id: rootId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
+            select: { id: true },
+          })
+        : null;
+      if (root) {
+        payment.referralDistrictPartnerId = root.id;
+        payment.referralDistrictAmount = await this.commissionService.getRate(
+          'referral_district',
+          payment.productVariant,
+        );
       }
     }
 
