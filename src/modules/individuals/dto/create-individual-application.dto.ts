@@ -95,6 +95,12 @@ export class CreateIndividualApplicationDto {
   @Max(MAX_PRODUCT_VARIANT)
   productVariant: number;
 
+  // Guardian (father) CNIC: required. All of this guardian's registrations share
+  // one plan-variant budget (see GuardianBudgetService).
+  @Transform(normalizeDigits)
+  @Matches(/^\d{13}$/, { message: 'guardianCnic must be a 13-digit number' })
+  guardianCnic: string;
+
   @IsString()
   @MaxLength(150)
   nomineeName: string;

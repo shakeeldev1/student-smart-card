@@ -10,11 +10,13 @@ import { IndividualsModule } from '../individuals/individuals.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { EfuService } from './efu.service';
 import { EfuController } from './efu.controller';
+import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Institution, SchoolClass, Student, Individual, Payment]),
     StudentsModule,
+    GuardianBudgetModule,
     IndividualsModule,
     PaymentsModule,
   ],

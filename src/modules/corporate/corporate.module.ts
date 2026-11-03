@@ -13,11 +13,13 @@ import { PaymentsModule } from '../payments/payments.module';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { UsersModule } from '../users/users.module';
 import { CommissionModule } from '../commission/commission.module';
+import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Company, Employee, EmployeeCard, Payment]),
     CardsModule,
+    GuardianBudgetModule,
     PaymentsModule,
     CloudinaryModule,
     UsersModule,

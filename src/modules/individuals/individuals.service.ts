@@ -32,6 +32,7 @@ import {
 import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { CardsService } from '../cards/cards.service';
+import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
 import { CommissionService } from '../commission/commission.service';
 import { CommissionChannel } from '../commission/enums/commission-channel.enum';
 import type { Multer } from 'multer';
@@ -69,6 +70,7 @@ export class IndividualsService {
     private readonly cardsService: CardsService,
     private readonly config: ConfigService,
     private readonly commissionService: CommissionService,
+    private readonly guardianBudget: GuardianBudgetService,
   ) {}
 
   async create(
@@ -156,6 +158,7 @@ export class IndividualsService {
       district: dto.district ?? null,
       tehsil: dto.tehsil ?? null,
       productVariant: dto.productVariant ?? null,
+      guardianCnic: dto.guardianCnic,
       nomineeName: dto.nomineeName,
       nomineeRelationship: dto.nomineeRelationship,
       nomineeCnic: dto.nomineeCnic,
@@ -169,7 +172,12 @@ export class IndividualsService {
       consentDeclarationAccepted: dto.consentDeclarationAccepted,
     });
 
-    return this.individualsRepository.save(individual);
+    return this.guardianBudget.withinBudget(
+      dto.guardianCnic,
+      dto.productVariant,
+      null,
+      (manager) => manager.save(individual),
+    );
   }
 
   async uploadMyPhoto(
@@ -345,6 +353,8 @@ export class IndividualsService {
         'This application can no longer be edited',
       );
     }
+    const originalVariant = individual.productVariant;
+    const originalGuardianCnic = individual.guardianCnic;
     Object.assign(individual, dto);
 
     if (individual.status === ApplicationStatus.CHANGES_REQUESTED) {
@@ -352,6 +362,19 @@ export class IndividualsService {
       individual.reviewNote = null;
     }
 
+    const variantChanged = individual.productVariant !== originalVariant;
+    const guardianChanged = individual.guardianCnic !== originalGuardianCnic;
+    if (variantChanged && !individual.guardianCnic) {
+      throw new BadRequestException('Enter the guardian CNIC before changing the plan variant');
+    }
+    if ((variantChanged || guardianChanged) && individual.guardianCnic && individual.productVariant) {
+      return this.guardianBudget.withinBudget(
+        individual.guardianCnic,
+        individual.productVariant,
+        individual.id,
+        (manager) => manager.save(individual),
+      );
+    }
     return this.individualsRepository.save(individual);
   }
 
@@ -399,6 +422,7 @@ export class IndividualsService {
       // Never ship the password hash to the admin UI.
       if (i.user) delete (i.user as { passwordHash?: string }).passwordHash;
     }
+    await this.guardianBudget.annotateOrder(rows);
     return rows;
   }
 

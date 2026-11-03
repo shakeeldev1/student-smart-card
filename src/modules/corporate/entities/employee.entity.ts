@@ -37,6 +37,11 @@ export class Employee {
   @Column({ type: 'varchar' })
   fatherOrHusbandName: string;
 
+  /** Guardian (father) CNIC. Required on new registrations; shared plan-variant budget per guardian. */
+  @Index()
+  @Column({ type: 'varchar', length: 13, nullable: true })
+  guardianCnic: string | null;
+
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 13 })
   cnicNumber: string;

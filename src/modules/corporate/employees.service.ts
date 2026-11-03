@@ -39,6 +39,7 @@ import {
 } from '../email/interfaces/email-provider.interface';
 import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
 import { parseDateRange } from '../../common/utils/date-range.util';
 import type { Multer } from 'multer';
 
@@ -95,6 +96,7 @@ export class EmployeesService {
     private readonly emailService: EmailProvider,
     private readonly cloudinaryService: CloudinaryService,
     private readonly config: ConfigService,
+    private readonly guardianBudget: GuardianBudgetService,
   ) {}
 
   async create(currentUser: JwtPayload, dto: CreateEmployeeDto): Promise<Employee> {
@@ -147,6 +149,7 @@ export class EmployeesService {
       contactNumber: dto.contactNumber ?? null,
       email: dto.email,
       productVariant: dto.productVariant,
+      guardianCnic: dto.guardianCnic,
       nomineeName: dto.nomineeName,
       nomineeRelationship: dto.nomineeRelationship,
       nomineeCnic: dto.nomineeCnic ?? null,
@@ -156,7 +159,12 @@ export class EmployeesService {
       registeredByUserId: currentUser.sub,
       publicToken: randomBytes(24).toString('hex'),
     });
-    const saved = await this.employeesRepository.save(employee);
+    const saved = await this.guardianBudget.withinBudget(
+      dto.guardianCnic,
+      dto.productVariant,
+      null,
+      (manager) => manager.save(employee),
+    );
 
     if (saved.email) {
       await this.sendSetupEmail(saved);
@@ -241,6 +249,9 @@ export class EmployeesService {
       if (!e.photoUrl && e.user?.profilePhotoUrl) {
         e.photoUrl = e.user.profilePhotoUrl;
       }
+    }
+    if (currentUser.role !== UserRole.CORPORATE) {
+      await this.guardianBudget.annotateOrder(rows);
     }
     return rows;
   }
@@ -367,8 +378,23 @@ export class EmployeesService {
         );
       }
     }
+    const originalVariant = employee.productVariant;
+    const originalGuardianCnic = employee.guardianCnic;
     Object.assign(employee, dto);
-    const saved = await this.employeesRepository.save(employee);
+    const variantChanged = employee.productVariant !== originalVariant;
+    const guardianChanged = employee.guardianCnic !== originalGuardianCnic;
+    if (variantChanged && !employee.guardianCnic) {
+      throw new BadRequestException('Enter the guardian CNIC before changing the plan variant');
+    }
+    const saved =
+      (variantChanged || guardianChanged) && employee.guardianCnic && employee.productVariant
+        ? await this.guardianBudget.withinBudget(
+            employee.guardianCnic,
+            employee.productVariant,
+            employee.id,
+            (manager) => manager.save(employee),
+          )
+        : await this.employeesRepository.save(employee);
     if (!hadEmail && saved.email && !saved.userId) {
       await this.sendSetupEmail(saved);
     }
@@ -447,6 +473,7 @@ export class EmployeesService {
     const [rows, total] = await qb.getManyAndCount();
     const paymentMap = await this.paymentsByEmployee(rows.map((r) => r.id));
     const data = rows.map((r) => ({ ...r, payment: paymentMap.get(r.id) ?? null }));
+    await this.guardianBudget.annotateOrder(data);
 
     return { data, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
   }
