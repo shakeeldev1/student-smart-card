@@ -17,6 +17,7 @@ import { InstitutionApprovalStatus } from '../institutions/enums/institution-app
 import { SchoolClass } from '../classes/entities/school-class.entity';
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
+import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
 import { ApplicationStatus } from '../students/enums/application-status.enum';
 import { Gender } from '../students/enums/gender.enum';
 import { StudentsService } from '../students/students.service';
@@ -114,6 +115,7 @@ export class EfuService {
     private readonly paymentsService: PaymentsService,
     @Inject(EMAIL_SERVICE)
     private readonly emailService: EmailProvider,
+    private readonly guardianBudget: GuardianBudgetService,
   ) {}
 
   /**
@@ -466,6 +468,7 @@ export class EfuService {
       ...s,
       payment: paymentMap.get(s.id) ?? null,
     }));
+    await this.guardianBudget.annotateOrder(data);
 
     return {
       data,
@@ -665,6 +668,7 @@ export class EfuService {
       payment: paymentMap.get(r.id) ?? null,
     }));
 
+    await this.guardianBudget.annotateOrder(data);
     return { data, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
   }
 

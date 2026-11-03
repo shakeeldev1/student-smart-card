@@ -8,12 +8,14 @@ import { IndividualsController } from './individuals.controller';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { CardsModule } from '../cards/cards.module';
 import { CommissionModule } from '../commission/commission.module';
+import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Individual, IndividualCard, AreaManager]),
     CloudinaryModule,
     CardsModule,
+    GuardianBudgetModule,
     CommissionModule,
   ],
   controllers: [IndividualsController],

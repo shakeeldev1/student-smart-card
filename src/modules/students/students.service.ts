@@ -33,6 +33,7 @@ import { InstitutionApprovalStatus } from '../institutions/enums/institution-app
 import { parseDateRange } from '../../common/utils/date-range.util';
 import { registrationFeeForVariant } from '../../common/payments/registration-fee.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
 import type { Multer } from 'multer';
 
 export interface StudentFilters {
@@ -62,6 +63,7 @@ export class StudentsService {
     private readonly emailService: EmailProvider,
     private readonly config: ConfigService,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly guardianBudget: GuardianBudgetService,
   ) {}
 
   async create(
@@ -172,7 +174,12 @@ export class StudentsService {
       registeredByUserId: currentUser.sub,
       publicToken: randomBytes(24).toString('hex'),
     });
-    const saved = await this.studentsRepository.save(student);
+    const saved = await this.guardianBudget.withinBudget(
+      dto.guardianCnic,
+      dto.productVariant,
+      null,
+      (manager) => manager.save(student),
+    );
 
     // Generate setup token and send email
     if (saved.email) {
@@ -337,7 +344,11 @@ export class StudentsService {
     }
 
     qb.orderBy('student.createdAt', 'DESC');
-    return qb.getMany();
+    const rows = await qb.getMany();
+    if (currentUser.role !== UserRole.SCHOOL) {
+      await this.guardianBudget.annotateOrder(rows);
+    }
+    return rows;
   }
 
   async uploadPhoto(
@@ -448,6 +459,8 @@ export class StudentsService {
     dto: UpdateStudentDto,
   ): Promise<Student> {
     const student = await this.findOneForUser(currentUser, id);
+    const originalVariant = student.productVariant;
+    const originalGuardianCnic = student.guardianCnic;
 
     if (dto.classId !== undefined || dto.sectionId !== undefined) {
       if (currentUser.role !== UserRole.SCHOOL) {
@@ -541,7 +554,18 @@ export class StudentsService {
       );
       Object.assign(student, guardianPatch);
     }
-    const saved = await this.studentsRepository.save(student);
+
+    const variantChanged = student.productVariant !== originalVariant;
+    const guardianChanged = student.guardianCnic !== originalGuardianCnic;
+    const saved =
+      (variantChanged || guardianChanged) && student.productVariant && student.guardianCnic
+        ? await this.guardianBudget.withinBudget(
+            student.guardianCnic,
+            student.productVariant,
+            student.id,
+            (manager) => manager.save(student),
+          )
+        : await this.studentsRepository.save(student);
 
     // An email added after registration never received the setup link.
     if (!hadEmail && saved.email && !saved.userId) {

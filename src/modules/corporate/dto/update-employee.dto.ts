@@ -106,6 +106,11 @@ export class UpdateEmployeeDto {
   productVariant?: number;
 
   @IsOptional()
+  @Transform(normalizeDigits)
+  @Matches(/^\d{13}$/, { message: 'guardianCnic must be a 13-digit number' })
+  guardianCnic?: string;
+
+  @IsOptional()
   @IsString()
   @MaxLength(150)
   nomineeName?: string;

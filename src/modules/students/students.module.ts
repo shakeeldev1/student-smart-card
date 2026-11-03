@@ -8,12 +8,14 @@ import { CardsModule } from '../cards/cards.module';
 import { ClassesModule } from '../classes/classes.module';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { UsersModule } from '../users/users.module';
+import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Student]),
     InstitutionsModule,
     CardsModule,
+    GuardianBudgetModule,
     ClassesModule,
     CloudinaryModule,
     UsersModule,
