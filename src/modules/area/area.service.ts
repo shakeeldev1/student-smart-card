@@ -758,6 +758,19 @@ export class AreaService {
     });
   }
 
+  /** Admin view of one manager's earnings by source and the people they referred. */
+  async getManagerDetailsForAdmin(managerId: string) {
+    const manager = await this.managersRepository.findOne({ where: { id: managerId } });
+    if (!manager) {
+      throw new NotFoundException('Area manager not found');
+    }
+    const [earnings, referrals] = await Promise.all([
+      this.commissionService.listManagerEarnings(manager.id),
+      this.getReferrals(manager.id),
+    ]);
+    return { earnings, referrals };
+  }
+
   /** Manager-facing franchise summary: code, counts, earned/paid/outstanding. */
   async getFranchiseForUser(userId: string) {
     const manager = await this.managersRepository.findOne({ where: { userId } });
@@ -765,7 +778,7 @@ export class AreaService {
       throw new ForbiddenException('No franchise is assigned to this account.');
     }
     const code = await this.ensureFranchiseCode(manager);
-    const [counts, summaries, payouts, referrals, payoutRequests, areaRegistrationsList] =
+    const [counts, summaries, payouts, referrals, payoutRequests, areaRegistrationsList, earnings] =
       await Promise.all([
         this.getReferralCounts([manager.id]),
         this.commissionService.getManagerSummaries([manager.id]),
@@ -776,6 +789,7 @@ export class AreaService {
           manager.id,
         ),
         this.commissionService.listAreaRegistrations(manager.id),
+        this.commissionService.listManagerEarnings(manager.id),
       ]);
     const summary = summaries.get(manager.id);
     const frontendUrl =
@@ -795,6 +809,7 @@ export class AreaService {
       areaRegistrations: summary?.areaCount ?? 0,
       referralRegistrations: summary?.referralCount ?? 0,
       areaRegistrationsList,
+      earnings,
       payouts,
       referrals,
       payoutRequests,

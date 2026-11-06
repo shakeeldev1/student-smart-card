@@ -74,6 +74,11 @@ export class AreaAdminController {
     return this.areaService.createAreaManager(dto);
   }
 
+  @Get(':id/details')
+  managerDetails(@Param('id') id: string) {
+    return this.areaService.getManagerDetailsForAdmin(id);
+  }
+
   @Patch(':id')
   update(
     @CurrentUser() user: JwtPayload,
