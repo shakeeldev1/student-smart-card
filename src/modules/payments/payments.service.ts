@@ -1057,6 +1057,14 @@ export class PaymentsService {
       throw new BadRequestException('A referral code is required.');
     }
 
+    // A registration that already earns a franchise commission is not also a
+    // referral: linking one would pay the district twice for the same person.
+    if (payment.commissionChannel === CommissionChannel.FRANCHISE && payment.commissionAmount != null) {
+      throw new BadRequestException(
+        'This registration already earns a franchise commission, so a referral reward cannot be added to it.',
+      );
+    }
+
     // Determine the referee from the payment (student or individual only).
     let refereeType: RefereeType;
     let refereeId: string;

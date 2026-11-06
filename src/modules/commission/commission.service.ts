@@ -40,6 +40,7 @@ export interface ManagerCommissionSummary {
   franchiseCount: number;
   areaCount: number;
   referralCount: number;
+  confirmedRegistrations: number;
 }
 
 const EMPTY_SUMMARY: PartnerCommissionSummary = {
@@ -399,6 +400,22 @@ export class CommissionService {
       .groupBy('p.referralDistrictPartnerId')
       .getRawMany<{ pid: string; count: string; earned: string }>();
 
+    // Distinct confirmed registrations per manager: one registration that pays
+    // both the franchise commission and a referral reward counts once.
+    const regRows: Array<{ pid: string; count: string }> = await this.paymentsRepository.query(
+      `SELECT pid, COUNT(DISTINCT pay_id) AS count FROM (
+         SELECT "commissionPartnerId" AS pid, id AS pay_id FROM payments
+           WHERE status = 'confirmed' AND "commissionChannel" = 'franchise' AND "commissionPartnerId" = ANY($1::uuid[])
+         UNION
+         SELECT "referralPartnerId", id FROM payments
+           WHERE status = 'confirmed' AND "referralChannel" = 'referral_district' AND "referralPartnerId" = ANY($1::uuid[])
+         UNION
+         SELECT "referralDistrictPartnerId", id FROM payments
+           WHERE status = 'confirmed' AND "referralDistrictPartnerId" = ANY($1::uuid[])
+       ) t GROUP BY pid`,
+      [ids],
+    );
+
     const paidRows = await this.payoutsRepository
       .createQueryBuilder('po')
       .select('po.partnerId', 'pid')
@@ -407,6 +424,7 @@ export class CommissionService {
       .groupBy('po.partnerId')
       .getRawMany<{ pid: string; paid: string }>();
 
+    const registrations = new Map(regRows.map((r) => [r.pid, Number(r.count)]));
     const fr = new Map(frRows.map((r) => [r.pid, r]));
     const ar = new Map(arRows.map((r) => [r.pid, r]));
     const ref = new Map(refRows.map((r) => [r.pid, r]));
@@ -434,6 +452,7 @@ export class CommissionService {
         franchiseCount: Number(fr.get(id)?.count ?? 0),
         areaCount: Number(ar.get(id)?.count ?? 0),
         referralCount,
+        confirmedRegistrations: registrations.get(id) ?? 0,
       });
     }
     return map;

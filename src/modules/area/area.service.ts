@@ -712,32 +712,34 @@ export class AreaService {
     const map = new Map<string, number>();
     if (franchiseIds.length === 0) return map;
 
-    // Old system: individuals linked via franchiseId
-    const rows = await this.individualsRepository
+    // Each referred person is counted once, even when they appear both as an
+    // individual who used this franchise's code and as a referral row.
+    const people = new Map<string, Set<string>>();
+    const add = (fid: string, personId: string | null | undefined) => {
+      if (!fid || !personId) return;
+      const set = people.get(fid) ?? new Set<string>();
+      set.add(personId);
+      people.set(fid, set);
+    };
+
+    const individuals = await this.individualsRepository
       .createQueryBuilder('i')
       .select('i.franchiseId', 'fid')
-      .addSelect('COUNT(*)', 'total')
+      .addSelect('i.id', 'personId')
       .where('i.franchiseId IN (:...ids)', { ids: franchiseIds })
-      .groupBy('i.franchiseId')
-      .getRawMany<{ fid: string; total: string }>();
-    for (const r of rows) map.set(r.fid, Number(r.total));
+      .getRawMany<{ fid: string; personId: string }>();
+    for (const r of individuals) add(r.fid, r.personId);
 
-    // New system: referrals where district is the referrer
-    const refRows = await this.referralsRepository
+    const referrals = await this.referralsRepository
       .createQueryBuilder('r')
       .select('r.referrerId', 'fid')
-      .addSelect('COUNT(*)', 'total')
+      .addSelect('r.refereeId', 'personId')
       .where('r.referrerType = :type', { type: 'district' })
       .andWhere('r.referrerId IN (:...ids)', { ids: franchiseIds })
-      .groupBy('r.referrerId')
-      .getRawMany<{ fid: string; total: string }>();
+      .getRawMany<{ fid: string; personId: string }>();
+    for (const r of referrals) add(r.fid, r.personId);
 
-    // Combine: add referral counts to existing franchise counts
-    for (const r of refRows) {
-      const existing = Number(map.get(r.fid) ?? 0);
-      map.set(r.fid, existing + Number(r.total));
-    }
-
+    for (const [fid, set] of people) map.set(fid, set.size);
     return map;
   }
 
@@ -782,8 +784,7 @@ export class AreaService {
       code,
       referralLink: `${frontendUrl}/register/individual?ref=${encodeURIComponent(code)}`,
       totalReferrals: counts.get(manager.id) ?? 0,
-      confirmedReferrals:
-        (summary?.franchiseCount ?? 0) + (summary?.referralCount ?? 0),
+      confirmedReferrals: summary?.confirmedRegistrations ?? 0,
       // Combined earnings (franchise referrals + district area overrides + referrals).
       earned: summary?.earned ?? 0,
       paid: summary?.paid ?? 0,
@@ -1000,7 +1001,7 @@ export class AreaService {
           Boolean(m.setupToken),
         ),
         totalReferrals: counts.get(m.id) ?? 0,
-        confirmedReferrals: (s?.franchiseCount ?? 0) + (s?.referralCount ?? 0),
+        confirmedReferrals: s?.confirmedRegistrations ?? 0,
         // Combined earnings (franchise referrals + district area overrides + referrals).
         earned: s?.earned ?? 0,
         paid: s?.paid ?? 0,
