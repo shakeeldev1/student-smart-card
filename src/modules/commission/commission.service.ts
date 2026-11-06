@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { Brackets, In, Repository } from 'typeorm';
 import { Payment } from '../payments/entities/payment.entity';
 import { PaymentStatus } from '../payments/enums/payment-status.enum';
 import { Student } from '../students/entities/student.entity';
@@ -28,6 +28,22 @@ export interface PartnerCommissionSummary {
   paid: number;
   outstanding: number;
   confirmedCount: number;
+}
+
+export type ManagerEarningSource =
+  | 'franchise'
+  | 'district_override'
+  | 'referral_reward'
+  | 'referral_district_override';
+
+export interface ManagerEarning {
+  paymentId: string;
+  name: string;
+  registrationType: string;
+  plan: number | null;
+  date: Date;
+  source: ManagerEarningSource;
+  amount: number;
 }
 
 export interface ManagerCommissionSummary {
@@ -573,6 +589,70 @@ export class CommissionService {
       amount: p.areaCommissionAmount ?? 0,
       date: p.reviewedAt ?? p.createdAt,
     }));
+  }
+
+  /**
+   * Every confirmed earning a district manager holds, one row per earning, so the
+   * manager can see exactly where each amount comes from.
+   */
+  async listManagerEarnings(managerId: string): Promise<ManagerEarning[]> {
+    if (!managerId) return [];
+    const rows = await this.paymentsRepository
+      .createQueryBuilder('p')
+      .leftJoinAndSelect('p.student', 'student')
+      .leftJoinAndSelect('p.individual', 'individual')
+      .leftJoinAndSelect('p.employee', 'employee')
+      .where('p.status = :confirmed', { confirmed: PaymentStatus.CONFIRMED })
+      .andWhere(
+        new Brackets((qb) =>
+          qb
+            .where('(p.commissionChannel = :franchise AND p.commissionPartnerId = :managerId)', {
+              franchise: CommissionChannel.FRANCHISE,
+              managerId,
+            })
+            .orWhere('p.areaManagerId = :managerId', { managerId })
+            .orWhere('(p.referralChannel = :refDistrict AND p.referralPartnerId = :managerId)', {
+              refDistrict: CommissionChannel.REFERRAL_DISTRICT,
+              managerId,
+            })
+            .orWhere('p.referralDistrictPartnerId = :managerId', { managerId }),
+        ),
+      )
+      .orderBy('p.reviewedAt', 'DESC')
+      .getMany();
+
+    const earnings: ManagerEarning[] = [];
+    for (const p of rows) {
+      const person = p.student ?? p.individual ?? p.employee;
+      const base = {
+        paymentId: p.id,
+        name: person?.fullName ?? '—',
+        registrationType: p.studentId ? 'Student' : p.employeeId ? 'Employee' : 'Individual',
+        plan: p.productVariant,
+        date: p.reviewedAt ?? p.createdAt,
+      };
+      if (
+        p.commissionChannel === CommissionChannel.FRANCHISE &&
+        p.commissionPartnerId === managerId &&
+        p.commissionAmount != null
+      ) {
+        earnings.push({ ...base, source: 'franchise', amount: p.commissionAmount });
+      }
+      if (p.areaManagerId === managerId && p.areaCommissionAmount != null) {
+        earnings.push({ ...base, source: 'district_override', amount: p.areaCommissionAmount });
+      }
+      if (
+        p.referralChannel === CommissionChannel.REFERRAL_DISTRICT &&
+        p.referralPartnerId === managerId &&
+        p.referralCommissionAmount != null
+      ) {
+        earnings.push({ ...base, source: 'referral_reward', amount: p.referralCommissionAmount });
+      }
+      if (p.referralDistrictPartnerId === managerId && p.referralDistrictAmount != null) {
+        earnings.push({ ...base, source: 'referral_district_override', amount: p.referralDistrictAmount });
+      }
+    }
+    return earnings.filter((e) => e.amount > 0);
   }
 
   // ---------------------------------------------------------------------------
