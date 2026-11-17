@@ -82,6 +82,17 @@ export class EmployeesController {
     return this.employeesService.approveMembership(adminId, id);
   }
 
+  /** Admin can reject any employee application, with an optional reason emailed to the applicant. */
+  @Patch('admin/:id/reject')
+  @Roles(UserRole.ADMIN)
+  rejectAdmin(
+    @CurrentUser('sub') adminId: string,
+    @Param('id') id: string,
+    @Body() dto: ReviewReasonDto,
+  ) {
+    return this.employeesService.rejectByEfu(adminId, id, dto.reason);
+  }
+
   @Patch('efu/:id/approve')
   @Roles(UserRole.EFU, UserRole.ADMIN)
   approveEfu(@CurrentUser('sub') efuId: string, @Param('id') id: string) {

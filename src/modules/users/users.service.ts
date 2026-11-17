@@ -471,7 +471,7 @@ export class UsersService {
         role: UserRole.INDIVIDUAL,
         type: 'individual',
         title: 'Individual record',
-        href: null,
+        href: `/admin/individuals/${individual.id}`,
         rows: [
           { label: 'Full name', value: S(individual.fullName) },
           { label: 'CNIC', value: S(individual.cnicNumber) },

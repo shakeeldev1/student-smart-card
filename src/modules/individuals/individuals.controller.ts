@@ -147,6 +147,12 @@ export class IndividualsController {
     return this.individualsService.findAllAdmin({ status, search });
   }
 
+  @Get(':id')
+  @Roles(UserRole.OPERATOR, UserRole.EFU, UserRole.ADMIN)
+  findOne(@Param('id') id: string) {
+    return this.individualsService.findOneAdmin(id);
+  }
+
   @Patch(':id/approve')
   @Roles(UserRole.OPERATOR, UserRole.ADMIN)
   approve(@CurrentUser('sub') operatorId: string, @Param('id') id: string) {

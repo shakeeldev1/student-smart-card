@@ -438,6 +438,43 @@ export class IndividualsService {
     return rows;
   }
 
+  /**
+   * Full record for the admin detail page: the card, the referring franchise's
+   * code and the referring individual (if any). The linked account is not loaded,
+   * so no login data reaches the admin UI.
+   */
+  async findOneAdmin(
+    id: string,
+  ): Promise<
+    Individual & {
+      referredBy: { id: string; fullName: string; referralCode: string | null } | null;
+    }
+  > {
+    const individual = await this.findByIdOrThrow(id);
+
+    if (individual.franchiseId) {
+      const franchise = await this.areaManagersRepository.findOne({
+        where: { id: individual.franchiseId },
+        select: { id: true, franchiseCode: true },
+      });
+      individual.franchiseCode = franchise?.franchiseCode ?? null;
+    }
+
+    const referrer = individual.referredByIndividualId
+      ? await this.individualsRepository.findOne({
+          where: { id: individual.referredByIndividualId },
+          select: { id: true, fullName: true, referralCode: true },
+        })
+      : null;
+
+    return {
+      ...individual,
+      referredBy: referrer
+        ? { id: referrer.id, fullName: referrer.fullName, referralCode: referrer.referralCode }
+        : null,
+    };
+  }
+
   private async findByIdOrThrow(id: string): Promise<Individual> {
     const individual = await this.individualsRepository.findOne({
       where: { id },
