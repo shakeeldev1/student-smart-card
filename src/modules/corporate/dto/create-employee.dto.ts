@@ -4,12 +4,14 @@ import {
   IsEmail,
   IsEnum,
   IsInt,
+  IsBoolean,
   IsOptional,
   IsString,
   Matches,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { Gender } from '../../students/enums/gender.enum';
 import { normalizeDigits } from '../../../common/transforms/normalize-digits.transform';
@@ -93,11 +95,18 @@ export class CreateEmployeeDto {
   email: string;
 
   // EFU takaful variant (1–10): sets coverage (×100,000) and fee (×1,000).
+  // Required unless the registration is membership-only (planOptIn = false).
+  @ValidateIf((o: { planOptIn?: boolean }) => o.planOptIn !== false)
   @Type(() => Number)
   @IsInt()
   @Min(MIN_PRODUCT_VARIANT)
   @Max(MAX_PRODUCT_VARIANT)
-  productVariant: number;
+  productVariant?: number;
+
+  // False = membership only (no plan, no fee). Defaults to a plan holder.
+  @IsOptional()
+  @IsBoolean()
+  planOptIn?: boolean;
 
   // Guardian (father) CNIC: required. All of this guardian's registrations share
   // one plan-variant budget (see GuardianBudgetService).

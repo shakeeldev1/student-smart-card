@@ -259,10 +259,10 @@ export class EfuService {
           where: { approvalStatus: InstitutionApprovalStatus.APPROVED },
         }),
         this.classesRepository.count(),
-        this.studentsRepository.count(),
-        this.studentsRepository.count({ where: { certificateIssued: true } }),
+        this.studentsRepository.count({ where: { planOptIn: true } }),
+        this.studentsRepository.count({ where: { certificateIssued: true, planOptIn: true } }),
         this.studentsRepository.count({
-          where: { status: ApplicationStatus.PENDING },
+          where: { status: ApplicationStatus.PENDING, planOptIn: true },
         }),
       ]);
 
@@ -288,12 +288,14 @@ export class EfuService {
       this.getStats(),
       this.studentsRepository
         .createQueryBuilder('student')
+        .where('student.planOptIn = true')
         .select('student.status', 'status')
         .addSelect('COUNT(*)', 'count')
         .groupBy('student.status')
         .getRawMany<{ status: string; count: string }>(),
       this.studentsRepository
         .createQueryBuilder('student')
+        .where('student.planOptIn = true')
         .select('student.gender', 'gender')
         .addSelect('COUNT(*)', 'count')
         .groupBy('student.gender')
@@ -301,14 +303,16 @@ export class EfuService {
       this.studentsRepository
         .createQueryBuilder('student')
         .leftJoin('student.card', 'card')
+        .where('student.planOptIn = true')
         .select(`COALESCE("card"."status"::text, 'no_card')`, 'status')
         .addSelect('COUNT(*)', 'count')
         .groupBy(`COALESCE("card"."status"::text, 'no_card')`)
         .getRawMany<{ status: string; count: string }>(),
-      this.studentsRepository.count({ where: { certificateIssued: true } }),
+      this.studentsRepository.count({ where: { certificateIssued: true, planOptIn: true } }),
       this.studentsRepository
         .createQueryBuilder('student')
         .innerJoin('student.institution', 'institution')
+        .where('student.planOptIn = true')
         .select('institution.id', 'id')
         .addSelect('institution.name', 'name')
         .addSelect('COUNT(*)', 'count')
@@ -322,10 +326,12 @@ export class EfuService {
         .select(`to_char("student"."createdAt", 'YYYY-MM')`, 'month')
         .addSelect('COUNT(*)', 'count')
         .where(`"student"."createdAt" >= (date_trunc('month', now()) - interval '5 months')`)
+        .andWhere(`"student"."planOptIn" = true`)
         .groupBy('month')
         .orderBy('month', 'ASC')
         .getRawMany<{ month: string; count: string }>(),
       this.studentsRepository.find({
+        where: { planOptIn: true },
         relations: { institution: true },
         order: { createdAt: 'DESC' },
         take: 6,
@@ -413,6 +419,8 @@ export class EfuService {
       .leftJoinAndSelect('student.schoolClass', 'schoolClass')
       .leftJoinAndSelect('student.section', 'section');
 
+    // Membership-only registrations are not part of EFU (takaful) review.
+    qb.andWhere('student.planOptIn = true');
     if (query.institutionId) {
       qb.andWhere('student.institutionId = :institutionId', {
         institutionId: query.institutionId,
@@ -481,7 +489,7 @@ export class EfuService {
 
   async getStudentById(id: string): Promise<StudentWithPayment> {
     const student = await this.studentsRepository.findOne({
-      where: { id },
+      where: { id, planOptIn: true },
       relations: {
         card: true,
         institution: true,
@@ -504,6 +512,7 @@ export class EfuService {
       .leftJoinAndSelect('student.institution', 'institution')
       .leftJoinAndSelect('student.section', 'section')
       .leftJoinAndSelect('student.card', 'card')
+      .where('student.planOptIn = true')
       .orderBy('student.createdAt', 'DESC');
 
     if (from) qb.andWhere('student.createdAt >= :from', { from });
@@ -590,6 +599,7 @@ export class EfuService {
     const counts = institutions.length
       ? await this.studentsRepository
           .createQueryBuilder('student')
+          .where('student.planOptIn = true')
           .select('student.institutionId', 'institutionId')
           .addSelect('COUNT(*)', 'count')
           .where('student.institutionId IN (:...ids)', {
@@ -633,6 +643,8 @@ export class EfuService {
     const limit = Math.min(MAX_LIMIT, Math.max(1, Number(query.limit) || DEFAULT_LIMIT));
 
     const qb = this.individualsRepository.createQueryBuilder('individual');
+    // Membership-only registrations are not part of EFU (takaful) review.
+    qb.andWhere('individual.planOptIn = true');
     if (query.status) qb.andWhere('individual.status = :status', { status: query.status });
     if (query.gender) qb.andWhere('individual.gender = :gender', { gender: query.gender });
 
@@ -674,7 +686,7 @@ export class EfuService {
 
   async getIndividualById(id: string): Promise<IndividualWithPayment> {
     const individual = await this.individualsRepository.findOne({
-      where: { id },
+      where: { id, planOptIn: true },
       relations: { card: true },
     });
     if (!individual) {

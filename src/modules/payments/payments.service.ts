@@ -377,7 +377,7 @@ export class PaymentsService {
     const amount = registrationFeeForVariant(variant);
     if (amount === null) {
       throw new BadRequestException(
-        'Select a Takaful plan (product variant) on the application before paying.',
+        'This registration has no takaful plan, so no registration fee applies.',
       );
     }
     return amount;
@@ -556,7 +556,7 @@ export class PaymentsService {
     outstandingCount: number;
   }> {
     const students = await this.studentsRepository.find({
-      where: { institution: { ownerUserId: actor.sub } },
+      where: { institution: { ownerUserId: actor.sub }, planOptIn: true },
       relations: { institution: true, section: true },
       order: { createdAt: 'DESC' },
     });
@@ -749,7 +749,7 @@ export class PaymentsService {
     outstandingCount: number;
   }> {
     const employees = await this.employeesRepository.find({
-      where: { company: { ownerUserId: actor.sub } },
+      where: { company: { ownerUserId: actor.sub }, planOptIn: true },
       relations: { company: true },
       order: { createdAt: 'DESC' },
     });

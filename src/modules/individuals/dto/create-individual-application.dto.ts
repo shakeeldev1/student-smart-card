@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { Gender } from '../../students/enums/gender.enum';
 import { NomineeRelationship } from '../enums/nominee-relationship.enum';
@@ -87,13 +88,19 @@ export class CreateIndividualApplicationDto {
   @MaxLength(120)
   tehsil?: string;
 
-  // EFU takaful product variant (1–10). Required: it sets both the coverage
-  // (variant × 100,000) and the registration fee (variant × 1,000).
+  // EFU takaful product variant (1–10). Required unless the registration is
+  // membership-only (planOptIn = false): it sets the coverage and the fee.
+  @ValidateIf((o: { planOptIn?: boolean }) => o.planOptIn !== false)
   @Type(() => Number)
   @IsInt()
   @Min(MIN_PRODUCT_VARIANT)
   @Max(MAX_PRODUCT_VARIANT)
-  productVariant: number;
+  productVariant?: number;
+
+  // False = membership only (no plan, no fee). Defaults to a plan holder.
+  @IsOptional()
+  @IsBoolean()
+  planOptIn?: boolean;
 
   // Guardian (father) CNIC: required. All of this guardian's registrations share
   // one plan-variant budget (see GuardianBudgetService).

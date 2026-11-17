@@ -35,6 +35,8 @@ export class CardHolderProfileResponseDto {
   productVariant: number | null;
   /** Derived coverage in PKR (variant × 100,000), or null if no variant. */
   coverageAmount: number | null;
+  /** True for a membership-only card (no takaful plan). Store discounts are managed separately. */
+  membership: boolean;
 
   // --- Extended cardholder details (added later; consumers must treat all as
   // optional). These let the e-commerce platform render the full physical card

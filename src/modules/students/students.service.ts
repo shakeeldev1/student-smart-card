@@ -142,7 +142,9 @@ export class StudentsService {
       throw new BadRequestException('classId or className is required');
     }
 
+    const planOptIn = dto.planOptIn !== false;
     const student = this.studentsRepository.create({
+      planOptIn,
       fullName: dto.fullName,
       fatherName: dto.fatherName,
       motherName: dto.motherName ?? null,
@@ -155,7 +157,7 @@ export class StudentsService {
       region: dto.region ?? null,
       district: dto.district ?? null,
       tehsil: dto.tehsil ?? null,
-      productVariant: dto.productVariant ?? null,
+      productVariant: planOptIn ? (dto.productVariant ?? null) : null,
       classId,
       sectionId,
       contactNumber: dto.contactNumber ?? null,
@@ -174,12 +176,14 @@ export class StudentsService {
       registeredByUserId: currentUser.sub,
       publicToken: randomBytes(24).toString('hex'),
     });
-    const saved = await this.guardianBudget.withinBudget(
-      dto.guardianCnic,
-      dto.productVariant,
-      null,
-      (manager) => manager.save(student),
-    );
+    const saved = planOptIn
+      ? await this.guardianBudget.withinBudget(
+          dto.guardianCnic,
+          dto.productVariant as number,
+          null,
+          (manager) => manager.save(student),
+        )
+      : await this.studentsRepository.save(student);
 
     // Generate setup token and send email
     if (saved.email) {
@@ -459,6 +463,9 @@ export class StudentsService {
     dto: UpdateStudentDto,
   ): Promise<Student> {
     const student = await this.findOneForUser(currentUser, id);
+    if (student.planOptIn === false && dto.productVariant != null) {
+      throw new BadRequestException('Membership-only registrations cannot be given a plan here. Use the plan upgrade request.');
+    }
     const originalVariant = student.productVariant;
     const originalGuardianCnic = student.guardianCnic;
 
@@ -558,7 +565,10 @@ export class StudentsService {
     const variantChanged = student.productVariant !== originalVariant;
     const guardianChanged = student.guardianCnic !== originalGuardianCnic;
     const saved =
-      (variantChanged || guardianChanged) && student.productVariant && student.guardianCnic
+      student.planOptIn !== false &&
+      (variantChanged || guardianChanged) &&
+      student.productVariant &&
+      student.guardianCnic
         ? await this.guardianBudget.withinBudget(
             student.guardianCnic,
             student.productVariant,

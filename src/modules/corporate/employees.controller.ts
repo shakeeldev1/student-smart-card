@@ -76,6 +76,12 @@ export class EmployeesController {
     return this.employeesService.getForEfu(id);
   }
 
+  @Patch('admin/:id/approve-membership')
+  @Roles(UserRole.ADMIN)
+  approveMembership(@CurrentUser('sub') adminId: string, @Param('id') id: string) {
+    return this.employeesService.approveMembership(adminId, id);
+  }
+
   @Patch('efu/:id/approve')
   @Roles(UserRole.EFU, UserRole.ADMIN)
   approveEfu(@CurrentUser('sub') efuId: string, @Param('id') id: string) {

@@ -148,7 +148,8 @@ export class EmployeesService {
       tehsil: dto.tehsil ?? null,
       contactNumber: dto.contactNumber ?? null,
       email: dto.email,
-      productVariant: dto.productVariant,
+      planOptIn: dto.planOptIn !== false,
+      productVariant: dto.planOptIn === false ? null : (dto.productVariant ?? null),
       guardianCnic: dto.guardianCnic,
       nomineeName: dto.nomineeName,
       nomineeRelationship: dto.nomineeRelationship,
@@ -159,12 +160,15 @@ export class EmployeesService {
       registeredByUserId: currentUser.sub,
       publicToken: randomBytes(24).toString('hex'),
     });
-    const saved = await this.guardianBudget.withinBudget(
-      dto.guardianCnic,
-      dto.productVariant,
-      null,
-      (manager) => manager.save(employee),
-    );
+    const saved =
+      dto.planOptIn === false
+        ? await this.employeesRepository.save(employee)
+        : await this.guardianBudget.withinBudget(
+            dto.guardianCnic,
+            dto.productVariant as number,
+            null,
+            (manager) => manager.save(employee),
+          );
 
     if (saved.email) {
       await this.sendSetupEmail(saved);
@@ -378,6 +382,9 @@ export class EmployeesService {
         );
       }
     }
+    if (employee.planOptIn === false && dto.productVariant != null) {
+      throw new BadRequestException('Membership-only registrations cannot be given a plan here. Use the plan upgrade request.');
+    }
     const originalVariant = employee.productVariant;
     const originalGuardianCnic = employee.guardianCnic;
     Object.assign(employee, dto);
@@ -387,7 +394,10 @@ export class EmployeesService {
       throw new BadRequestException('Enter the guardian CNIC before changing the plan variant');
     }
     const saved =
-      (variantChanged || guardianChanged) && employee.guardianCnic && employee.productVariant
+      employee.planOptIn !== false &&
+      (variantChanged || guardianChanged) &&
+      employee.guardianCnic &&
+      employee.productVariant
         ? await this.guardianBudget.withinBudget(
             employee.guardianCnic,
             employee.productVariant,
@@ -442,6 +452,8 @@ export class EmployeesService {
       .leftJoinAndSelect('employee.card', 'card')
       .leftJoinAndSelect('employee.company', 'company');
 
+    // Membership-only registrations are not part of EFU (takaful) review.
+    qb.andWhere('employee.planOptIn = true');
     if (query.status) qb.andWhere('employee.status = :status', { status: query.status });
     if (query.gender) qb.andWhere('employee.gender = :gender', { gender: query.gender });
 
@@ -480,7 +492,7 @@ export class EmployeesService {
 
   async getForEfu(id: string) {
     const employee = await this.employeesRepository.findOne({
-      where: { id },
+      where: { id, planOptIn: true },
       relations: { card: true, company: true },
     });
     if (!employee) {
@@ -513,6 +525,24 @@ export class EmployeesService {
   }
 
   // ---- EFU decisions (approval gated on a confirmed payment) ----
+
+  /** Admin approval of a membership-only registration: no plan, no payment, no EFU step. */
+  async approveMembership(adminId: string, id: string): Promise<Employee> {
+    const employee = await this.findByIdOrThrow(id);
+    if (employee.planOptIn !== false) {
+      throw new BadRequestException('Only membership-only registrations are approved here.');
+    }
+    if (employee.status !== ApplicationStatus.PENDING) {
+      throw new BadRequestException('Only a pending registration can be approved.');
+    }
+    employee.status = ApplicationStatus.APPROVED;
+    employee.reviewedByUserId = adminId;
+    employee.reviewedAt = new Date();
+    employee.reviewNote = null;
+    const saved = await this.grantCertificateAndCard(employee);
+    await this.notifyDecision(saved, 'approved', null);
+    return saved;
+  }
 
   async approveByEfu(efuUserId: string, id: string): Promise<Employee> {
     if (!(await this.paymentsService.isConfirmedForEmployee(id))) {

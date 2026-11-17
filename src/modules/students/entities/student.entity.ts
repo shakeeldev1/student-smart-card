@@ -107,6 +107,11 @@ export class Student {
   @Column({ type: 'int', nullable: true })
   productVariant: number | null;
 
+  /** False for a membership-only registration: no plan, no fee, no commission. */
+  @Index()
+  @Column({ type: 'boolean', default: true })
+  planOptIn: boolean;
+
   @Column({ type: 'boolean', default: true })
   consentEnrollment: boolean;
 

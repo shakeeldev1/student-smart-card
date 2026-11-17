@@ -157,7 +157,8 @@ export class IndividualsService {
       region: dto.region ?? null,
       district: dto.district ?? null,
       tehsil: dto.tehsil ?? null,
-      productVariant: dto.productVariant ?? null,
+      planOptIn: dto.planOptIn !== false,
+      productVariant: dto.planOptIn === false ? null : (dto.productVariant ?? null),
       guardianCnic: dto.guardianCnic,
       nomineeName: dto.nomineeName,
       nomineeRelationship: dto.nomineeRelationship,
@@ -172,9 +173,12 @@ export class IndividualsService {
       consentDeclarationAccepted: dto.consentDeclarationAccepted,
     });
 
+    if (dto.planOptIn === false) {
+      return this.individualsRepository.save(individual);
+    }
     return this.guardianBudget.withinBudget(
       dto.guardianCnic,
-      dto.productVariant,
+      dto.productVariant as number,
       null,
       (manager) => manager.save(individual),
     );
@@ -353,6 +357,9 @@ export class IndividualsService {
         'This application can no longer be edited',
       );
     }
+    if (individual.planOptIn === false && dto.productVariant != null) {
+      throw new BadRequestException('Membership-only registrations cannot be given a plan here. Use the plan upgrade request.');
+    }
     const originalVariant = individual.productVariant;
     const originalGuardianCnic = individual.guardianCnic;
     Object.assign(individual, dto);
@@ -367,7 +374,12 @@ export class IndividualsService {
     if (variantChanged && !individual.guardianCnic) {
       throw new BadRequestException('Enter the guardian CNIC before changing the plan variant');
     }
-    if ((variantChanged || guardianChanged) && individual.guardianCnic && individual.productVariant) {
+    if (
+      individual.planOptIn !== false &&
+      (variantChanged || guardianChanged) &&
+      individual.guardianCnic &&
+      individual.productVariant
+    ) {
       return this.guardianBudget.withinBudget(
         individual.guardianCnic,
         individual.productVariant,

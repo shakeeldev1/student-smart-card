@@ -23,13 +23,13 @@ export class GuardianBudgetService {
     const rows = await manager.query(
       `SELECT COALESCE(SUM(v), 0) AS used FROM (
          SELECT "productVariant" AS v FROM students
-           WHERE "guardianCnic" = $1 AND status <> 'rejected' AND ($2::uuid IS NULL OR id <> $2::uuid)
+           WHERE "guardianCnic" = $1 AND status <> 'rejected' AND "planOptIn" = true AND ($2::uuid IS NULL OR id <> $2::uuid)
          UNION ALL
          SELECT "productVariant" AS v FROM individuals
-           WHERE "guardianCnic" = $1 AND status <> 'rejected' AND ($2::uuid IS NULL OR id <> $2::uuid)
+           WHERE "guardianCnic" = $1 AND status <> 'rejected' AND "planOptIn" = true AND ($2::uuid IS NULL OR id <> $2::uuid)
          UNION ALL
          SELECT "productVariant" AS v FROM employees
-           WHERE "guardianCnic" = $1 AND status <> 'rejected' AND ($2::uuid IS NULL OR id <> $2::uuid)
+           WHERE "guardianCnic" = $1 AND status <> 'rejected' AND "planOptIn" = true AND ($2::uuid IS NULL OR id <> $2::uuid)
        ) t`,
       [guardianCnic, excludeId],
     );

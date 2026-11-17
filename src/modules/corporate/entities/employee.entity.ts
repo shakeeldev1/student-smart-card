@@ -90,6 +90,11 @@ export class Employee {
   @Column({ type: 'int', nullable: true })
   productVariant: number | null;
 
+  /** False for a membership-only registration: no plan, no fee, no commission. */
+  @Index()
+  @Column({ type: 'boolean', default: true })
+  planOptIn: boolean;
+
   // ---- Nominee / takaful ----
   @Column({ type: 'varchar' })
   nomineeName: string;

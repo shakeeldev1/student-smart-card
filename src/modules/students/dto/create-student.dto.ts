@@ -6,11 +6,13 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsBoolean,
   IsUUID,
   Matches,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { Gender } from '../enums/gender.enum';
 import { GuardianRelationship } from '../enums/guardian-relationship.enum';
@@ -67,13 +69,19 @@ export class CreateStudentDto {
   @MaxLength(50)
   rollNumber?: string;
 
-  // EFU takaful product variant (1–10). Required: it sets both the coverage
-  // (variant × 100,000) and the registration fee (variant × 1,000).
+  // EFU takaful product variant (1–10). Required unless the registration is
+  // membership-only (planOptIn = false): it sets the coverage and the fee.
+  @ValidateIf((o: { planOptIn?: boolean }) => o.planOptIn !== false)
   @Type(() => Number)
   @IsInt()
   @Min(MIN_PRODUCT_VARIANT)
   @Max(MAX_PRODUCT_VARIANT)
-  productVariant: number;
+  productVariant?: number;
+
+  // False = membership only (no plan, no fee). Defaults to a plan holder.
+  @IsOptional()
+  @IsBoolean()
+  planOptIn?: boolean;
 
   @IsOptional()
   @IsString()
