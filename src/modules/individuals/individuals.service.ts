@@ -460,6 +460,17 @@ export class IndividualsService {
       individual.franchiseCode = franchise?.franchiseCode ?? null;
     }
 
+    // Same photo fallback as the list: the account photo when no application photo exists.
+    if (!individual.photoUrl && individual.userId) {
+      const owner = await this.individualsRepository.manager
+        .getRepository(User)
+        .findOne({
+          where: { id: individual.userId },
+          select: { id: true, profilePhotoUrl: true },
+        });
+      if (owner?.profilePhotoUrl) individual.photoUrl = owner.profilePhotoUrl;
+    }
+
     const referrer = individual.referredByIndividualId
       ? await this.individualsRepository.findOne({
           where: { id: individual.referredByIndividualId },
