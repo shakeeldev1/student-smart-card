@@ -3,7 +3,6 @@
 /node_modules
 
 # env
-.env
 .env.*.local
 
 # logs
@@ -12,7 +11,6 @@ yarn-error.log
 
 # IDE
 .idea
-.vscode/*
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
@@ -27,3 +25,4 @@ yarn-error.log
 
 # uploads
 /uploads
+config.bat
