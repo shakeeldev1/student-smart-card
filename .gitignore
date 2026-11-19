@@ -2,8 +2,10 @@
 /dist
 /node_modules
 
-# env
-.env.*.local
+# env (may contain secrets)
+.env
+.env.*
+!.env.example
 
 # logs
 npm-debug.log
