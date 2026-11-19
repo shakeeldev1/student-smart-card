@@ -1,19 +1,28 @@
 import { CardStatus } from '../../cards/enums/card-status.enum';
 import { Gender } from '../../students/enums/gender.enum';
 
-export type CardHolderType = 'student' | 'individual';
+export type CardHolderType = 'student' | 'individual' | 'employee';
 
 /**
  * Response shape for GET /integrations/ecommerce/cards/:cardNumber/profile.
  * Consumed by the e-commerce platform (SSC) to sync a local account when a
  * holder activates their card there. See EXTERNAL_INTEGRATION_SPEC.md in
- * that project for the full contract this implements.
+ * this repo for the full contract this implements.
  *
  * Fields after `issuedAt` were added later; consumers must treat them as
  * optional. School-only fields are always null for individual holders.
  */
 export class CardHolderProfileResponseDto {
   cardNumber: string;
+  /**
+   * Stable ID of the holder's record in the card system (student, individual or
+   * employee). Unlike the card number, it does not change on a reissue or a
+   * golden-number assignment. Added 2026-11-18.
+   */
+  holderId: string;
+  /** Administrative area of the holder, for targeting offers. Added 2026-11-18. */
+  province?: string | null;
+  district?: string | null;
   cardStatus: CardStatus;
   holderType: CardHolderType;
   fullName: string;
@@ -66,4 +75,10 @@ export class CardHolderProfileResponseDto {
   institutionAddress: string | null;
   institutionCity: string | null;
   institutionContact: string | null;
+
+  // --- Employee cards only (added 2026-11-18; null for student and individual holders).
+  /** Employer's name, for corporate (employee) cards. */
+  companyName?: string | null;
+  /** Employee ID printed on the corporate card. */
+  employeeCode?: string | null;
 }

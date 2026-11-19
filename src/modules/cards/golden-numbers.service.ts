@@ -12,6 +12,7 @@ import { IndividualCard } from '../individuals/entities/individual-card.entity';
 import { EmployeeCard } from '../corporate/entities/employee-card.entity';
 import { GoldenCardNumber } from './entities/golden-card-number.entity';
 import { GOLDEN_EXAMPLES, isGoldenSuffix } from './golden-number.util';
+import { IntegrationEventsService } from '../integration-events/integration-events.service';
 
 type CardKind = 'student' | 'individual' | 'employee';
 
@@ -26,6 +27,7 @@ export class GoldenNumbersService {
     private readonly individualCardsRepository: Repository<IndividualCard>,
     @InjectRepository(EmployeeCard)
     private readonly employeeCardsRepository: Repository<EmployeeCard>,
+    private readonly integrationEvents: IntegrationEventsService,
   ) {}
 
   private normalize(suffix: string): string {
@@ -37,7 +39,11 @@ export class GoldenNumbersService {
     const assigned = await this.goldenRepository.find({
       order: { assignedAt: 'DESC' },
     });
-    return { assigned, assignedCount: assigned.length, examples: GOLDEN_EXAMPLES };
+    return {
+      assigned,
+      assignedCount: assigned.length,
+      examples: GOLDEN_EXAMPLES,
+    };
   }
 
   /** Is this 8-digit suffix free to give out (not assigned, not used by any card)? */
@@ -52,7 +58,12 @@ export class GoldenNumbersService {
       return { suffix, isGolden, available: false, reason: 'Already assigned' };
     }
     if (await this.anyCardEndsWith(suffix)) {
-      return { suffix, isGolden, available: false, reason: 'A card already uses this number' };
+      return {
+        suffix,
+        isGolden,
+        available: false,
+        reason: 'A card already uses this number',
+      };
     }
     return { suffix, isGolden, available: true, reason: null };
   }
@@ -83,9 +94,13 @@ export class GoldenNumbersService {
       throw new BadRequestException('Enter exactly 8 digits.');
     }
 
-    const existingGolden = await this.goldenRepository.findOne({ where: { suffix } });
+    const existingGolden = await this.goldenRepository.findOne({
+      where: { suffix },
+    });
     if (existingGolden) {
-      throw new ConflictException('This golden number is already assigned to someone.');
+      throw new ConflictException(
+        'This golden number is already assigned to someone.',
+      );
     }
 
     const target = await this.findCard(cardNumber);
@@ -101,19 +116,33 @@ export class GoldenNumbersService {
       throw new ConflictException('Another card already uses this number.');
     }
 
-    return this.goldenRepository.manager.transaction(async (manager) => {
-      target.card.cardNumber = newNumber;
-      await manager.save(target.card);
-      const row = manager.create(GoldenCardNumber, {
-        suffix,
+    const previousNumber = target.card.cardNumber;
+    const row = await this.goldenRepository.manager.transaction(
+      async (manager) => {
+        target.card.cardNumber = newNumber;
+        await manager.save(target.card);
+        const created = manager.create(GoldenCardNumber, {
+          suffix,
+          cardNumber: newNumber,
+          cardType: target.kind,
+          holderName: target.holderName,
+          assignedByUserId: adminId,
+          note: note?.trim() || null,
+        });
+        return manager.save(created);
+      },
+    );
+
+    if (newNumber !== previousNumber) {
+      await this.integrationEvents.notifyReissued({
+        holderType: target.kind,
+        previousCardNumber: previousNumber,
         cardNumber: newNumber,
-        cardType: target.kind,
-        holderName: target.holderName,
-        assignedByUserId: adminId,
-        note: note?.trim() || null,
+        status: target.card.status,
+        expiresAt: target.card.expiresAt,
       });
-      return manager.save(row);
-    });
+    }
+    return row;
   }
 
   /** Frees a golden number: the card is re-numbered with a fresh random suffix. */
@@ -125,23 +154,38 @@ export class GoldenNumbersService {
     }
 
     const target = await this.findCard(row.cardNumber);
+    let previousNumber: string | null = null;
+    let newNumber: string | null = null;
     await this.goldenRepository.manager.transaction(async (manager) => {
       if (target) {
+        previousNumber = target.card.cardNumber;
         const prefix = target.card.cardNumber.slice(0, 8);
-        target.card.cardNumber = await this.rollRandomNumber(prefix);
+        newNumber = await this.rollRandomNumber(prefix);
+        target.card.cardNumber = newNumber;
         await manager.save(target.card);
       }
       await manager.remove(row);
     });
+
+    if (target && previousNumber && newNumber) {
+      await this.integrationEvents.notifyReissued({
+        holderType: target.kind,
+        previousCardNumber: previousNumber,
+        cardNumber: newNumber,
+        status: target.card.status,
+        expiresAt: target.card.expiresAt,
+      });
+    }
     return { message: `Golden number ${suffix} is now available again.` };
   }
 
   // ---- helpers ----
 
-  private async findCard(cardNumber: string): Promise<
-    | { kind: CardKind; card: Card | IndividualCard | EmployeeCard; holderName: string | null }
-    | null
-  > {
+  private async findCard(cardNumber: string): Promise<{
+    kind: CardKind;
+    card: Card | IndividualCard | EmployeeCard;
+    holderName: string | null;
+  } | null> {
     const normalized = cardNumber.trim().toUpperCase();
     if (!normalized) return null;
 
@@ -150,21 +194,33 @@ export class GoldenNumbersService {
       relations: { student: true },
     });
     if (student) {
-      return { kind: 'student', card: student, holderName: student.student?.fullName ?? null };
+      return {
+        kind: 'student',
+        card: student,
+        holderName: student.student?.fullName ?? null,
+      };
     }
     const individual = await this.individualCardsRepository.findOne({
       where: { cardNumber: normalized },
       relations: { individual: true },
     });
     if (individual) {
-      return { kind: 'individual', card: individual, holderName: individual.individual?.fullName ?? null };
+      return {
+        kind: 'individual',
+        card: individual,
+        holderName: individual.individual?.fullName ?? null,
+      };
     }
     const employee = await this.employeeCardsRepository.findOne({
       where: { cardNumber: normalized },
       relations: { employee: true },
     });
     if (employee) {
-      return { kind: 'employee', card: employee, holderName: employee.employee?.fullName ?? null };
+      return {
+        kind: 'employee',
+        card: employee,
+        holderName: employee.employee?.fullName ?? null,
+      };
     }
     return null;
   }
@@ -191,8 +247,12 @@ export class GoldenNumbersService {
   private async cardNumberExists(fullNumber: string): Promise<boolean> {
     const [s, i, e] = await Promise.all([
       this.cardsRepository.findOne({ where: { cardNumber: fullNumber } }),
-      this.individualCardsRepository.findOne({ where: { cardNumber: fullNumber } }),
-      this.employeeCardsRepository.findOne({ where: { cardNumber: fullNumber } }),
+      this.individualCardsRepository.findOne({
+        where: { cardNumber: fullNumber },
+      }),
+      this.employeeCardsRepository.findOne({
+        where: { cardNumber: fullNumber },
+      }),
     ]);
     return Boolean(s || i || e);
   }
@@ -204,6 +264,8 @@ export class GoldenNumbersService {
       const full = `${prefix}${random8}`;
       if (!(await this.cardNumberExists(full))) return full;
     }
-    throw new BadRequestException('Could not generate a replacement card number.');
+    throw new BadRequestException(
+      'Could not generate a replacement card number.',
+    );
   }
 }

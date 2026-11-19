@@ -34,6 +34,8 @@ import { parseDateRange } from '../../common/utils/date-range.util';
 import { registrationFeeForVariant } from '../../common/payments/registration-fee.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
+import { Payment } from '../payments/entities/payment.entity';
+import { PaymentStatus } from '../payments/enums/payment-status.enum';
 import type { Multer } from 'multer';
 
 export interface StudentFilters {
@@ -54,6 +56,8 @@ export class StudentsService {
   constructor(
     @InjectRepository(Student)
     private readonly studentsRepository: Repository<Student>,
+    @InjectRepository(Payment)
+    private readonly paymentsRepository: Repository<Payment>,
     private readonly institutionsService: InstitutionsService,
     private readonly usersService: UsersService,
     private readonly cardsService: CardsService,
@@ -151,7 +155,7 @@ export class StudentsService {
       dateOfBirth: dto.dateOfBirth,
       gender: dto.gender,
       bFormNumber: dto.bFormNumber,
-      className: className!,
+      className: className,
       rollNumber: await this.normalizeRollNumber(dto.rollNumber, institutionId),
       province: dto.province ?? null,
       region: dto.region ?? null,
@@ -241,7 +245,7 @@ export class StudentsService {
   private async sendSetupEmail(student: Student): Promise<void> {
     const setupToken = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-    
+
     student.setupToken = setupToken;
     student.setupTokenExpiresAt = expiresAt;
     await this.studentsRepository.save(student);
@@ -269,7 +273,9 @@ export class StudentsService {
       );
     }
     if (!student.publicToken) {
-      throw new BadRequestException('No tracking link is available for this student');
+      throw new BadRequestException(
+        'No tracking link is available for this student',
+      );
     }
     const frontendUrl =
       this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
@@ -464,7 +470,9 @@ export class StudentsService {
   ): Promise<Student> {
     const student = await this.findOneForUser(currentUser, id);
     if (student.planOptIn === false && dto.productVariant != null) {
-      throw new BadRequestException('Membership-only registrations cannot be given a plan here. Use the plan upgrade request.');
+      throw new BadRequestException(
+        'Membership-only registrations cannot be given a plan here. Use the plan upgrade request.',
+      );
     }
     const originalVariant = student.productVariant;
     const originalGuardianCnic = student.guardianCnic;
@@ -600,6 +608,18 @@ export class StudentsService {
 
   async approve(operatorId: string, id: string): Promise<Student> {
     const student = await this.findByIdOrThrow(id);
+    // Plan holders can be approved only once their fee is confirmed; membership-only
+    // registrations carry no fee, so they are not blocked.
+    if (student.planOptIn !== false) {
+      const payment = await this.paymentsRepository.findOne({
+        where: { studentId: id },
+      });
+      if (payment?.status !== PaymentStatus.CONFIRMED) {
+        throw new BadRequestException(
+          'Payment must be confirmed before this application can be approved.',
+        );
+      }
+    }
     student.status = ApplicationStatus.APPROVED;
     student.reviewedByUserId = operatorId;
     student.reviewedAt = new Date();
@@ -691,7 +711,12 @@ export class StudentsService {
   private async findByIdOrThrow(id: string): Promise<Student> {
     const student = await this.studentsRepository.findOne({
       where: { id },
-      relations: { card: true, institution: true, schoolClass: true, section: true },
+      relations: {
+        card: true,
+        institution: true,
+        schoolClass: true,
+        section: true,
+      },
     });
     if (!student) {
       throw new NotFoundException('Student not found');

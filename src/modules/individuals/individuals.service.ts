@@ -33,7 +33,10 @@ import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { CardsService } from '../cards/cards.service';
 import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
+import { Payment } from '../payments/entities/payment.entity';
+import { PaymentStatus } from '../payments/enums/payment-status.enum';
 import { CommissionService } from '../commission/commission.service';
+import { IntegrationEventsService } from '../integration-events/integration-events.service';
 import { CommissionChannel } from '../commission/enums/commission-channel.enum';
 import type { Multer } from 'multer';
 
@@ -60,6 +63,8 @@ export class IndividualsService {
   constructor(
     @InjectRepository(Individual)
     private readonly individualsRepository: Repository<Individual>,
+    @InjectRepository(Payment)
+    private readonly paymentsRepository: Repository<Payment>,
     @InjectRepository(IndividualCard)
     private readonly cardsRepository: Repository<IndividualCard>,
     @InjectRepository(AreaManager)
@@ -71,6 +76,7 @@ export class IndividualsService {
     private readonly config: ConfigService,
     private readonly commissionService: CommissionService,
     private readonly guardianBudget: GuardianBudgetService,
+    private readonly integrationEvents: IntegrationEventsService,
   ) {}
 
   async create(
@@ -81,9 +87,7 @@ export class IndividualsService {
       where: { userId },
     });
     if (existingForUser) {
-      throw new ConflictException(
-        'You have already submitted an application',
-      );
+      throw new ConflictException('You have already submitted an application');
     }
 
     if (calculateAge(dto.dateOfBirth) < 18) {
@@ -135,7 +139,9 @@ export class IndividualsService {
           );
         }
         referredByIndividualId = referrer.id;
-        rootFranchiseId = await this.commissionService.resolveRootFranchiseId(referrer.id);
+        rootFranchiseId = await this.commissionService.resolveRootFranchiseId(
+          referrer.id,
+        );
       }
     }
 
@@ -158,7 +164,8 @@ export class IndividualsService {
       district: dto.district ?? null,
       tehsil: dto.tehsil ?? null,
       planOptIn: dto.planOptIn !== false,
-      productVariant: dto.planOptIn === false ? null : (dto.productVariant ?? null),
+      productVariant:
+        dto.planOptIn === false ? null : (dto.productVariant ?? null),
       guardianCnic: dto.guardianCnic,
       nomineeName: dto.nomineeName,
       nomineeRelationship: dto.nomineeRelationship,
@@ -258,7 +265,9 @@ export class IndividualsService {
         return code;
       }
     }
-    throw new ConflictException('Could not allocate a referral code. Try again.');
+    throw new ConflictException(
+      'Could not allocate a referral code. Try again.',
+    );
   }
 
   /** Referral dashboard for an individual: code, link, earnings, payout history. */
@@ -273,20 +282,22 @@ export class IndividualsService {
     const frontendUrl =
       this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
 
-    const [summary, totalReferred, payouts, payoutRequests] = await Promise.all([
-      this.commissionService.getIndividualReferralSummary(individual.id),
-      this.individualsRepository.count({
-        where: { referredByIndividualId: individual.id },
-      }),
-      this.commissionService.listPayouts(
-        CommissionChannel.REFERRAL_INDIVIDUAL,
-        individual.id,
-      ),
-      this.commissionService.listPayoutRequests(
-        CommissionChannel.REFERRAL_INDIVIDUAL,
-        individual.id,
-      ),
-    ]);
+    const [summary, totalReferred, payouts, payoutRequests] = await Promise.all(
+      [
+        this.commissionService.getIndividualReferralSummary(individual.id),
+        this.individualsRepository.count({
+          where: { referredByIndividualId: individual.id },
+        }),
+        this.commissionService.listPayouts(
+          CommissionChannel.REFERRAL_INDIVIDUAL,
+          individual.id,
+        ),
+        this.commissionService.listPayoutRequests(
+          CommissionChannel.REFERRAL_INDIVIDUAL,
+          individual.id,
+        ),
+      ],
+    );
 
     return {
       code,
@@ -333,7 +344,10 @@ export class IndividualsService {
     if (!individual) {
       throw new NotFoundException('No application found for this account');
     }
-    return this.commissionService.confirmPayoutRequest(requestId, individual.id);
+    return this.commissionService.confirmPayoutRequest(
+      requestId,
+      individual.id,
+    );
   }
 
   async updateMine(
@@ -353,12 +367,12 @@ export class IndividualsService {
       individual.status !== ApplicationStatus.PENDING &&
       individual.status !== ApplicationStatus.CHANGES_REQUESTED
     ) {
-      throw new BadRequestException(
-        'This application can no longer be edited',
-      );
+      throw new BadRequestException('This application can no longer be edited');
     }
     if (individual.planOptIn === false && dto.productVariant != null) {
-      throw new BadRequestException('Membership-only registrations cannot be given a plan here. Use the plan upgrade request.');
+      throw new BadRequestException(
+        'Membership-only registrations cannot be given a plan here. Use the plan upgrade request.',
+      );
     }
     const originalVariant = individual.productVariant;
     const originalGuardianCnic = individual.guardianCnic;
@@ -372,7 +386,9 @@ export class IndividualsService {
     const variantChanged = individual.productVariant !== originalVariant;
     const guardianChanged = individual.guardianCnic !== originalGuardianCnic;
     if (variantChanged && !individual.guardianCnic) {
-      throw new BadRequestException('Enter the guardian CNIC before changing the plan variant');
+      throw new BadRequestException(
+        'Enter the guardian CNIC before changing the plan variant',
+      );
     }
     if (
       individual.planOptIn !== false &&
@@ -413,7 +429,11 @@ export class IndividualsService {
     // Resolve each referring franchise's code (transient) so admin-printed cards
     // can show the REF code, same as the holder's own card does.
     const franchiseIds = [
-      ...new Set(rows.map((r) => r.franchiseId).filter((id): id is string => Boolean(id))),
+      ...new Set(
+        rows
+          .map((r) => r.franchiseId)
+          .filter((id): id is string => Boolean(id)),
+      ),
     ];
     if (franchiseIds.length) {
       const franchises = await this.areaManagersRepository.find({
@@ -422,7 +442,8 @@ export class IndividualsService {
       });
       const codeById = new Map(franchises.map((f) => [f.id, f.franchiseCode]));
       for (const i of rows) {
-        if (i.franchiseId) i.franchiseCode = codeById.get(i.franchiseId) ?? null;
+        if (i.franchiseId)
+          i.franchiseCode = codeById.get(i.franchiseId) ?? null;
       }
     }
 
@@ -443,11 +464,13 @@ export class IndividualsService {
    * code and the referring individual (if any). The linked account is not loaded,
    * so no login data reaches the admin UI.
    */
-  async findOneAdmin(
-    id: string,
-  ): Promise<
+  async findOneAdmin(id: string): Promise<
     Individual & {
-      referredBy: { id: string; fullName: string; referralCode: string | null } | null;
+      referredBy: {
+        id: string;
+        fullName: string;
+        referralCode: string | null;
+      } | null;
     }
   > {
     const individual = await this.findByIdOrThrow(id);
@@ -481,7 +504,11 @@ export class IndividualsService {
     return {
       ...individual,
       referredBy: referrer
-        ? { id: referrer.id, fullName: referrer.fullName, referralCode: referrer.referralCode }
+        ? {
+            id: referrer.id,
+            fullName: referrer.fullName,
+            referralCode: referrer.referralCode,
+          }
         : null,
     };
   }
@@ -499,6 +526,18 @@ export class IndividualsService {
 
   async approve(operatorId: string, id: string): Promise<Individual> {
     const individual = await this.findByIdOrThrow(id);
+    // Plan holders can be approved only once their fee is confirmed; membership-only
+    // registrations carry no fee, so they are not blocked.
+    if (individual.planOptIn !== false) {
+      const payment = await this.paymentsRepository.findOne({
+        where: { individualId: id },
+      });
+      if (payment?.status !== PaymentStatus.CONFIRMED) {
+        throw new BadRequestException(
+          'Payment must be confirmed before this application can be approved.',
+        );
+      }
+    }
     individual.status = ApplicationStatus.APPROVED;
     individual.reviewedByUserId = operatorId;
     individual.reviewedAt = new Date();
@@ -523,10 +562,18 @@ export class IndividualsService {
     individual.reviewNote = reason ?? null;
     // A rejected holder must not keep a usable card.
     if (individual.card && individual.card.status !== CardStatus.SUSPENDED) {
+      const previousStatus = individual.card.status;
       individual.card.status = CardStatus.SUSPENDED;
       individual.card.verificationCode = null;
       individual.card.verificationCodeExpiresAt = null;
       await this.cardsRepository.save(individual.card);
+      await this.integrationEvents.notifyStatusChange({
+        holderType: 'individual',
+        cardNumber: individual.card.cardNumber,
+        previousStatus,
+        status: CardStatus.SUSPENDED,
+        expiresAt: individual.card.expiresAt,
+      });
     }
     const saved = await this.individualsRepository.save(individual);
     await this.notifyDecision(saved, 'rejected', saved.reviewNote);
@@ -615,7 +662,9 @@ export class IndividualsService {
     return saved;
   }
 
-  async sendCardVerificationEmail(userId: string): Promise<{ message: string }> {
+  async sendCardVerificationEmail(
+    userId: string,
+  ): Promise<{ message: string }> {
     const individual = await this.individualsRepository.findOne({
       where: { userId },
       relations: { card: true, user: true },
@@ -656,9 +705,17 @@ export class IndividualsService {
       return { valid: false };
     }
 
+    const previousStatus = card.status;
     const valid = consumeVerificationCode(card, code);
     // Persist either way: failed attempts are counted.
     await this.cardsRepository.save(card);
+    await this.integrationEvents.notifyStatusChange({
+      holderType: 'individual',
+      cardNumber: card.cardNumber,
+      previousStatus,
+      status: card.status,
+      expiresAt: card.expiresAt,
+    });
     return { valid };
   }
 }

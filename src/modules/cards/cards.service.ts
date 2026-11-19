@@ -32,6 +32,7 @@ import {
   districtCode,
 } from '../../common/geo/pakistan-geo-codes';
 import { isGoldenSuffix } from './golden-number.util';
+import { IntegrationEventsService } from '../integration-events/integration-events.service';
 
 export interface CardLookupResult {
   cardNumber: string;
@@ -56,6 +57,7 @@ export class CardsService {
     @Inject(EMAIL_SERVICE)
     private readonly emailService: EmailProvider,
     private readonly config: ConfigService,
+    private readonly integrationEvents: IntegrationEventsService,
   ) {}
 
   /** Expiry for a card issued now, per CARD_VALIDITY_MONTHS. */
@@ -129,10 +131,18 @@ export class CardsService {
   async suspendForStudent(studentId: string): Promise<void> {
     const card = await this.cardsRepository.findOne({ where: { studentId } });
     if (card && card.status !== CardStatus.SUSPENDED) {
+      const previousStatus = card.status;
       card.status = CardStatus.SUSPENDED;
       card.verificationCode = null;
       card.verificationCodeExpiresAt = null;
       await this.cardsRepository.save(card);
+      await this.integrationEvents.notifyStatusChange({
+        holderType: 'student',
+        cardNumber: card.cardNumber,
+        previousStatus,
+        status: CardStatus.SUSPENDED,
+        expiresAt: card.expiresAt,
+      });
     }
   }
 
@@ -181,7 +191,8 @@ export class CardsService {
       currentUser.role === UserRole.ADMIN ||
       currentUser.role === UserRole.SUPER_ADMIN ||
       currentUser.role === UserRole.OPERATOR;
-    const isHolder = Boolean(student?.userId) && student.userId === currentUser.sub;
+    const isHolder =
+      Boolean(student?.userId) && student.userId === currentUser.sub;
     const isOwningSchool =
       currentUser.role === UserRole.SCHOOL &&
       student?.institution?.ownerUserId === currentUser.sub;
@@ -190,7 +201,9 @@ export class CardsService {
     }
   }
 
-  private async findAnyCardByNumber(cardNumber: string): Promise<
+  private async findAnyCardByNumber(
+    cardNumber: string,
+  ): Promise<
     | { kind: 'student'; card: Card }
     | { kind: 'individual'; card: IndividualCard }
     | { kind: 'employee'; card: EmployeeCard }
@@ -286,15 +299,26 @@ export class CardsService {
     return { message: 'Verification code sent to your email address' };
   }
 
-  async verifyCard(cardNumber: string, code: string): Promise<{ valid: boolean }> {
+  async verifyCard(
+    cardNumber: string,
+    code: string,
+  ): Promise<{ valid: boolean }> {
     const match = await this.findAnyCardByNumber(cardNumber);
     if (!match || typeof code !== 'string' || !code.trim()) {
       return { valid: false };
     }
 
+    const previousStatus = match.card.status;
     const valid = consumeVerificationCode(match.card, code);
     // Persist either way: failed attempts are counted.
     await this.saveMatch(match);
+    await this.integrationEvents.notifyStatusChange({
+      holderType: match.kind,
+      cardNumber: match.card.cardNumber,
+      previousStatus,
+      status: match.card.status,
+      expiresAt: match.card.expiresAt,
+    });
     return { valid };
   }
 
@@ -305,7 +329,9 @@ export class CardsService {
     });
   }
 
-  async lookupByCardNumber(cardNumber: string): Promise<CardLookupResult | null> {
+  async lookupByCardNumber(
+    cardNumber: string,
+  ): Promise<CardLookupResult | null> {
     const match = await this.findAnyCardByNumber(cardNumber);
     if (!match) {
       return null;

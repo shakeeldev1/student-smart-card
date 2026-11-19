@@ -25,6 +25,7 @@ import { CorporateModule } from './modules/corporate/corporate.module';
 import { EcommerceIntegrationModule } from './modules/ecommerce-integration/ecommerce-integration.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { CommissionModule } from './modules/commission/commission.module';
+import { IntegrationEventsModule } from './modules/integration-events/integration-events.module';
 
 @Module({
   imports: [
@@ -79,6 +80,7 @@ import { CommissionModule } from './modules/commission/commission.module';
     EcommerceIntegrationModule,
     ReviewsModule,
     CommissionModule,
+    IntegrationEventsModule,
   ],
   controllers: [AppController],
   providers: [

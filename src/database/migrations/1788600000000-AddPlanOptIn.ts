@@ -22,7 +22,9 @@ export class AddPlanOptIn1788600000000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     for (const table of ['students', 'individuals', 'employees']) {
       await queryRunner.query(`DROP INDEX IF EXISTS "IDX_${table}_planOptIn"`);
-      await queryRunner.query(`ALTER TABLE "${table}" DROP COLUMN IF EXISTS "planOptIn"`);
+      await queryRunner.query(
+        `ALTER TABLE "${table}" DROP COLUMN IF EXISTS "planOptIn"`,
+      );
     }
   }
 }

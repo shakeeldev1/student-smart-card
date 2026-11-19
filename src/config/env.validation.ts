@@ -57,7 +57,18 @@ export const envValidationSchema = Joi.object({
   THROTTLE_TTL: Joi.number().default(60),
   THROTTLE_LIMIT: Joi.number().default(20),
 
+  // Legacy single key, still accepted (labelled "legacy") until every partner is
+  // moved to a named key. Remove once SSC is on its own key.
   ECOMMERCE_API_KEY: Joi.string().min(16).required(),
+  // Named partner keys: "name:key,name:key". Each key must be at least 16 characters.
+  ECOMMERCE_PARTNER_KEYS: Joi.string().optional().allow(''),
+
+  // Card status events pushed to SSC. Delivery stays off until both are set.
+  SSC_EVENTS_WEBHOOK_URL: Joi.string()
+    .uri({ scheme: ['https', 'http'] })
+    .optional()
+    .allow(''),
+  SSC_EVENTS_SECRET: Joi.string().min(16).optional().allow(''),
 
   // How long a newly issued card is valid for.
   CARD_VALIDITY_MONTHS: Joi.number().integer().min(1).default(12),

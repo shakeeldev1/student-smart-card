@@ -4,8 +4,33 @@ import { Repository } from 'typeorm';
 import { Card } from '../cards/entities/card.entity';
 import { CardStatus } from '../cards/enums/card-status.enum';
 import { IndividualCard } from '../individuals/entities/individual-card.entity';
+import { EmployeeCard } from '../corporate/entities/employee-card.entity';
 import { CardHolderProfileResponseDto } from './dto/card-holder-profile-response.dto';
 import { coverageForVariant } from '../../common/insurance/coverage.util';
+
+/**
+ * The status a partner should act on. A card whose expiry date has passed is
+ * reported as EXPIRED even if its stored status still says ACTIVE, so an
+ * expired card can never look usable to a partner.
+ */
+function effectiveStatus(card: {
+  status: CardStatus;
+  expiresAt: Date | null;
+}): CardStatus {
+  if (
+    card.status === CardStatus.ACTIVE &&
+    card.expiresAt &&
+    new Date(card.expiresAt).getTime() < Date.now()
+  ) {
+    return CardStatus.EXPIRED;
+  }
+  return card.status;
+}
+
+/** Only active and expired cards get a profile. Suspended and pending cards get 404. */
+function isServableStatus(status: CardStatus): boolean {
+  return status === CardStatus.ACTIVE || status === CardStatus.EXPIRED;
+}
 
 /**
  * Read-only lookups for the e-commerce integration (SSC). Deliberately kept
@@ -19,6 +44,8 @@ export class EcommerceIntegrationService {
     private readonly cardsRepository: Repository<Card>,
     @InjectRepository(IndividualCard)
     private readonly individualCardsRepository: Repository<IndividualCard>,
+    @InjectRepository(EmployeeCard)
+    private readonly employeeCardsRepository: Repository<EmployeeCard>,
   ) {}
 
   async getActiveCardHolderProfile(
@@ -30,14 +57,18 @@ export class EcommerceIntegrationService {
     });
 
     if (studentCard) {
-      if (studentCard.status !== CardStatus.ACTIVE || !studentCard.student) {
+      const status = effectiveStatus(studentCard);
+      if (!isServableStatus(status) || !studentCard.student) {
         return null;
       }
       const student = studentCard.student;
 
       return {
         cardNumber: studentCard.cardNumber,
-        cardStatus: studentCard.status,
+        holderId: student.id,
+        province: student.province ?? null,
+        district: student.district ?? null,
+        cardStatus: status,
         holderType: 'student',
         fullName: student.fullName,
         email: student.email,
@@ -82,17 +113,18 @@ export class EcommerceIntegrationService {
     });
 
     if (individualCard) {
-      if (
-        individualCard.status !== CardStatus.ACTIVE ||
-        !individualCard.individual
-      ) {
+      const status = effectiveStatus(individualCard);
+      if (!isServableStatus(status) || !individualCard.individual) {
         return null;
       }
       const individual = individualCard.individual;
 
       return {
         cardNumber: individualCard.cardNumber,
-        cardStatus: individualCard.status,
+        holderId: individual.id,
+        province: individual.province ?? null,
+        district: individual.district ?? null,
+        cardStatus: status,
         holderType: 'individual',
         fullName: individual.fullName,
         email: individual.email ?? individual.user?.email ?? null,
@@ -125,6 +157,61 @@ export class EcommerceIntegrationService {
         institutionAddress: null,
         institutionCity: null,
         institutionContact: null,
+      };
+    }
+
+    const employeeCard = await this.employeeCardsRepository.findOne({
+      where: { cardNumber },
+      relations: { employee: { company: true, user: true } },
+    });
+
+    if (employeeCard) {
+      const status = effectiveStatus(employeeCard);
+      if (!isServableStatus(status) || !employeeCard.employee) {
+        return null;
+      }
+      const employee = employeeCard.employee;
+
+      return {
+        cardNumber: employeeCard.cardNumber,
+        holderId: employee.id,
+        province: employee.province ?? null,
+        district: employee.district ?? null,
+        cardStatus: status,
+        holderType: 'employee',
+        fullName: employee.fullName,
+        email: employee.email ?? employee.user?.email ?? null,
+        contactNumber: employee.contactNumber,
+        dateOfBirth: employee.dateOfBirth,
+        gender: employee.gender,
+        photoUrl: employee.photoUrl,
+        institutionName: null,
+        className: null,
+        issuedAt: employeeCard.issuedAt,
+        expiresAt: employeeCard.expiresAt,
+        institutionVerified: false,
+        institutionLogoUrl: null,
+        sectionName: null,
+        rollNumber: null,
+        productVariant: employee.productVariant ?? null,
+        coverageAmount: coverageForVariant(employee.productVariant),
+        membership: employee.planOptIn === false,
+        fatherName: employee.fatherOrHusbandName ?? null,
+        bFormNumber: null,
+        cnicNumber: employee.cnicNumber ?? null,
+        address: null,
+        city: null,
+        guardianName: null,
+        guardianRelationship: null,
+        guardianMobile: null,
+        nomineeName: employee.nomineeName ?? null,
+        nomineeRelationship: employee.nomineeRelationship ?? null,
+        nomineeMobile: employee.nomineeMobile ?? null,
+        institutionAddress: null,
+        institutionCity: null,
+        institutionContact: null,
+        companyName: employee.company?.name ?? null,
+        employeeCode: employee.employeeCode ?? null,
       };
     }
 

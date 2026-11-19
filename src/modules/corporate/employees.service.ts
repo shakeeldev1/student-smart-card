@@ -40,6 +40,7 @@ import {
 import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
+import { IntegrationEventsService } from '../integration-events/integration-events.service';
 import { parseDateRange } from '../../common/utils/date-range.util';
 import type { Multer } from 'multer';
 
@@ -97,14 +98,20 @@ export class EmployeesService {
     private readonly cloudinaryService: CloudinaryService,
     private readonly config: ConfigService,
     private readonly guardianBudget: GuardianBudgetService,
+    private readonly integrationEvents: IntegrationEventsService,
   ) {}
 
-  async create(currentUser: JwtPayload, dto: CreateEmployeeDto): Promise<Employee> {
+  async create(
+    currentUser: JwtPayload,
+    dto: CreateEmployeeDto,
+  ): Promise<Employee> {
     if (currentUser.role !== UserRole.CORPORATE) {
       throw new ForbiddenException('Only a company can enroll employees');
     }
 
-    const company = await this.companiesService.findByOwnerUserId(currentUser.sub);
+    const company = await this.companiesService.findByOwnerUserId(
+      currentUser.sub,
+    );
     if (!company) {
       throw new ForbiddenException('No company found for this account');
     }
@@ -149,7 +156,8 @@ export class EmployeesService {
       contactNumber: dto.contactNumber ?? null,
       email: dto.email,
       planOptIn: dto.planOptIn !== false,
-      productVariant: dto.planOptIn === false ? null : (dto.productVariant ?? null),
+      productVariant:
+        dto.planOptIn === false ? null : (dto.productVariant ?? null),
       guardianCnic: dto.guardianCnic,
       nomineeName: dto.nomineeName,
       nomineeRelationship: dto.nomineeRelationship,
@@ -182,7 +190,9 @@ export class EmployeesService {
   ): Promise<{ message: string }> {
     const employee = await this.findOneForUser(currentUser, id);
     if (!employee.email) {
-      throw new BadRequestException('Add an email address before sending the link');
+      throw new BadRequestException(
+        'Add an email address before sending the link',
+      );
     }
     await this.sendSetupEmail(employee);
     // Existing account → the same link acts as a password reset.
@@ -193,7 +203,9 @@ export class EmployeesService {
   private async sendSetupEmail(employee: Employee): Promise<void> {
     const setupToken = randomBytes(32).toString('hex');
     employee.setupToken = setupToken;
-    employee.setupTokenExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    employee.setupTokenExpiresAt = new Date(
+      Date.now() + 7 * 24 * 60 * 60 * 1000,
+    );
     await this.employeesRepository.save(employee);
 
     const frontendUrl =
@@ -219,17 +231,22 @@ export class EmployeesService {
       .addSelect('user.profilePhotoUrl');
 
     if (currentUser.role === UserRole.CORPORATE) {
-      const company = await this.companiesService.findByOwnerUserId(currentUser.sub);
+      const company = await this.companiesService.findByOwnerUserId(
+        currentUser.sub,
+      );
       if (!company) return [];
       qb.andWhere('employee.companyId = :companyId', { companyId: company.id });
     } else if (filters.companyId) {
       // Any non-corporate viewer (admin, EFU, operator, super-admin) that passes
       // a companyId must have the list scoped to it.
-      qb.andWhere('employee.companyId = :companyId', { companyId: filters.companyId });
+      qb.andWhere('employee.companyId = :companyId', {
+        companyId: filters.companyId,
+      });
     }
 
     const { from, to } = parseDateRange(filters.startDate, filters.endDate);
-    if (from) qb.andWhere('employee.createdAt >= :fromDate', { fromDate: from });
+    if (from)
+      qb.andWhere('employee.createdAt >= :fromDate', { fromDate: from });
     if (to) qb.andWhere('employee.createdAt <= :toDate', { toDate: to });
 
     if (filters.status) {
@@ -321,7 +338,9 @@ export class EmployeesService {
   }
 
   /** Employee self-service: email the holder a one-time card activation code. */
-  async sendCardVerificationEmail(userId: string): Promise<{ message: string }> {
+  async sendCardVerificationEmail(
+    userId: string,
+  ): Promise<{ message: string }> {
     const employee = await this.employeesRepository.findOne({
       where: { userId },
       relations: { card: true },
@@ -352,7 +371,10 @@ export class EmployeesService {
   }
 
   /** Employee self-service: verify the code and activate the card. */
-  async verifyMyCard(userId: string, code: string): Promise<{ valid: boolean }> {
+  async verifyMyCard(
+    userId: string,
+    code: string,
+  ): Promise<{ valid: boolean }> {
     const employee = await this.employeesRepository.findOne({
       where: { userId },
       relations: { card: true },
@@ -361,9 +383,17 @@ export class EmployeesService {
       return { valid: false };
     }
     const card = employee.card;
+    const previousStatus = card.status;
     const valid = consumeVerificationCode(card, code);
     // Persist either way — failed attempts are counted.
     await this.cardsRepository.save(card);
+    await this.integrationEvents.notifyStatusChange({
+      holderType: 'employee',
+      cardNumber: card.cardNumber,
+      previousStatus,
+      status: card.status,
+      expiresAt: card.expiresAt,
+    });
     return { valid };
   }
 
@@ -383,7 +413,9 @@ export class EmployeesService {
       }
     }
     if (employee.planOptIn === false && dto.productVariant != null) {
-      throw new BadRequestException('Membership-only registrations cannot be given a plan here. Use the plan upgrade request.');
+      throw new BadRequestException(
+        'Membership-only registrations cannot be given a plan here. Use the plan upgrade request.',
+      );
     }
     const originalVariant = employee.productVariant;
     const originalGuardianCnic = employee.guardianCnic;
@@ -391,7 +423,9 @@ export class EmployeesService {
     const variantChanged = employee.productVariant !== originalVariant;
     const guardianChanged = employee.guardianCnic !== originalGuardianCnic;
     if (variantChanged && !employee.guardianCnic) {
-      throw new BadRequestException('Enter the guardian CNIC before changing the plan variant');
+      throw new BadRequestException(
+        'Enter the guardian CNIC before changing the plan variant',
+      );
     }
     const saved =
       employee.planOptIn !== false &&
@@ -423,10 +457,14 @@ export class EmployeesService {
   ): Promise<{ message: string }> {
     const employee = await this.findOneForUser(currentUser, id);
     if (!employee.email) {
-      throw new BadRequestException('No email address on file for this employee');
+      throw new BadRequestException(
+        'No email address on file for this employee',
+      );
     }
     if (!employee.publicToken) {
-      throw new BadRequestException('No tracking link is available for this employee');
+      throw new BadRequestException(
+        'No tracking link is available for this employee',
+      );
     }
     const frontendUrl =
       this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
@@ -445,7 +483,10 @@ export class EmployeesService {
 
   async listForEfu(query: EfuEmployeeQuery) {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(MAX_LIMIT, Math.max(1, Number(query.limit) || DEFAULT_LIMIT));
+    const limit = Math.min(
+      MAX_LIMIT,
+      Math.max(1, Number(query.limit) || DEFAULT_LIMIT),
+    );
 
     const qb = this.employeesRepository
       .createQueryBuilder('employee')
@@ -454,8 +495,10 @@ export class EmployeesService {
 
     // Membership-only registrations are not part of EFU (takaful) review.
     qb.andWhere('employee.planOptIn = true');
-    if (query.status) qb.andWhere('employee.status = :status', { status: query.status });
-    if (query.gender) qb.andWhere('employee.gender = :gender', { gender: query.gender });
+    if (query.status)
+      qb.andWhere('employee.status = :status', { status: query.status });
+    if (query.gender)
+      qb.andWhere('employee.gender = :gender', { gender: query.gender });
 
     const { from, to } = parseDateRange(query.startDate, query.endDate);
     if (from) qb.andWhere('employee.createdAt >= :from', { from });
@@ -484,10 +527,19 @@ export class EmployeesService {
 
     const [rows, total] = await qb.getManyAndCount();
     const paymentMap = await this.paymentsByEmployee(rows.map((r) => r.id));
-    const data = rows.map((r) => ({ ...r, payment: paymentMap.get(r.id) ?? null }));
+    const data = rows.map((r) => ({
+      ...r,
+      payment: paymentMap.get(r.id) ?? null,
+    }));
     await this.guardianBudget.annotateOrder(data);
 
-    return { data, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+    return {
+      data,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    };
   }
 
   async getForEfu(id: string) {
@@ -518,10 +570,16 @@ export class EmployeesService {
     };
   }
 
-  private async paymentsByEmployee(ids: string[]): Promise<Map<string, PaymentSummary>> {
+  private async paymentsByEmployee(
+    ids: string[],
+  ): Promise<Map<string, PaymentSummary>> {
     if (ids.length === 0) return new Map();
-    const payments = await this.paymentsRepository.find({ where: { employeeId: In(ids) } });
-    return new Map(payments.map((p) => [p.employeeId as string, this.toPaymentSummary(p)]));
+    const payments = await this.paymentsRepository.find({
+      where: { employeeId: In(ids) },
+    });
+    return new Map(
+      payments.map((p) => [p.employeeId as string, this.toPaymentSummary(p)]),
+    );
   }
 
   // ---- EFU decisions (approval gated on a confirmed payment) ----
@@ -530,10 +588,14 @@ export class EmployeesService {
   async approveMembership(adminId: string, id: string): Promise<Employee> {
     const employee = await this.findByIdOrThrow(id);
     if (employee.planOptIn !== false) {
-      throw new BadRequestException('Only membership-only registrations are approved here.');
+      throw new BadRequestException(
+        'Only membership-only registrations are approved here.',
+      );
     }
     if (employee.status !== ApplicationStatus.PENDING) {
-      throw new BadRequestException('Only a pending registration can be approved.');
+      throw new BadRequestException(
+        'Only a pending registration can be approved.',
+      );
     }
     employee.status = ApplicationStatus.APPROVED;
     employee.reviewedByUserId = adminId;
@@ -560,7 +622,11 @@ export class EmployeesService {
     return saved;
   }
 
-  async rejectByEfu(efuUserId: string, id: string, reason?: string): Promise<Employee> {
+  async rejectByEfu(
+    efuUserId: string,
+    id: string,
+    reason?: string,
+  ): Promise<Employee> {
     const employee = await this.findByIdOrThrow(id);
     employee.status = ApplicationStatus.REJECTED;
     employee.reviewedByUserId = efuUserId;
@@ -568,10 +634,18 @@ export class EmployeesService {
     employee.reviewNote = reason ?? null;
     const saved = await this.employeesRepository.save(employee);
     if (employee.card && employee.card.status !== CardStatus.SUSPENDED) {
+      const previousStatus = employee.card.status;
       employee.card.status = CardStatus.SUSPENDED;
       employee.card.verificationCode = null;
       employee.card.verificationCodeExpiresAt = null;
       await this.cardsRepository.save(employee.card);
+      await this.integrationEvents.notifyStatusChange({
+        holderType: 'employee',
+        cardNumber: employee.card.cardNumber,
+        previousStatus,
+        status: CardStatus.SUSPENDED,
+        expiresAt: employee.card.expiresAt,
+      });
     }
     await this.notifyDecision(saved, 'rejected', saved.reviewNote);
     return saved;
@@ -671,14 +745,20 @@ export class EmployeesService {
       return;
     }
     if (currentUser.role === UserRole.CORPORATE) {
-      const company = await this.companiesService.findByOwnerUserId(currentUser.sub);
+      const company = await this.companiesService.findByOwnerUserId(
+        currentUser.sub,
+      );
       if (!company || employee.companyId !== company.id) {
-        throw new ForbiddenException('You do not have access to this employee record');
+        throw new ForbiddenException(
+          'You do not have access to this employee record',
+        );
       }
       return;
     }
     if (!employee.userId || employee.userId !== currentUser.sub) {
-      throw new ForbiddenException('You do not have access to this employee record');
+      throw new ForbiddenException(
+        'You do not have access to this employee record',
+      );
     }
   }
 }
