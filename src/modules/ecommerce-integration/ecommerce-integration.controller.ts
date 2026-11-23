@@ -14,7 +14,18 @@ import { IsString, MaxLength, MinLength } from 'class-validator';
 import { ApiKeyGuard } from '../../common/guards/api-key.guard';
 import { CardsService } from '../cards/cards.service';
 import { CardHolderProfileResponseDto } from './dto/card-holder-profile-response.dto';
-import { EcommerceIntegrationService } from './ecommerce-integration.service';
+import {
+  CardUnavailableReason,
+  EcommerceIntegrationService,
+} from './ecommerce-integration.service';
+
+/** Holder-facing reasons. SSC shows its own wording; these are a fallback for other callers. */
+const UNAVAILABLE_MESSAGE: Record<CardUnavailableReason, string> = {
+  CARD_NOT_FOUND: 'Card not found',
+  CARD_NOT_ACTIVATED: 'This card has not been activated yet',
+  CARD_SUSPENDED: 'This card is suspended',
+  CARD_UNAVAILABLE: 'This card is not active',
+};
 
 class IntegrationVerifyCodeDto {
   @IsString()
@@ -48,7 +59,13 @@ export class EcommerceIntegrationController {
       );
 
     if (!profile) {
-      throw new NotFoundException('Card not found or not active');
+      // Still a 404 (existing callers keep working). The body adds `errorCode` so SSC can
+      // tell a card that is not activated from one that is suspended or unknown.
+      const errorCode = await this.ecommerceIntegrationService.getUnavailableReason(cardNumber);
+      throw new NotFoundException({
+        message: UNAVAILABLE_MESSAGE[errorCode],
+        errorCode,
+      });
     }
 
     return profile;

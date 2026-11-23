@@ -27,6 +27,13 @@ function effectiveStatus(card: {
   return card.status;
 }
 
+/** Why a card has no profile. Sent to SSC as `errorCode` on the 404 response. */
+export type CardUnavailableReason =
+  | 'CARD_NOT_FOUND'
+  | 'CARD_NOT_ACTIVATED'
+  | 'CARD_SUSPENDED'
+  | 'CARD_UNAVAILABLE';
+
 /** Only active and expired cards get a profile. Suspended and pending cards get 404. */
 function isServableStatus(status: CardStatus): boolean {
   return status === CardStatus.ACTIVE || status === CardStatus.EXPIRED;
@@ -47,6 +54,28 @@ export class EcommerceIntegrationService {
     @InjectRepository(EmployeeCard)
     private readonly employeeCardsRepository: Repository<EmployeeCard>,
   ) {}
+
+  /**
+   * Why a card has no profile. Called only after getActiveCardHolderProfile returned
+   * null, so SSC can show the holder the right message instead of a generic 404.
+   */
+  async getUnavailableReason(cardNumber: string): Promise<CardUnavailableReason> {
+    const card =
+      (await this.cardsRepository.findOne({ where: { cardNumber } })) ??
+      (await this.individualCardsRepository.findOne({ where: { cardNumber } })) ??
+      (await this.employeeCardsRepository.findOne({ where: { cardNumber } }));
+    if (!card) {
+      return 'CARD_NOT_FOUND';
+    }
+    const status = effectiveStatus(card);
+    if (status === CardStatus.PENDING_VERIFICATION) {
+      return 'CARD_NOT_ACTIVATED';
+    }
+    if (status === CardStatus.SUSPENDED) {
+      return 'CARD_SUSPENDED';
+    }
+    return 'CARD_UNAVAILABLE';
+  }
 
   async getActiveCardHolderProfile(
     cardNumber: string,
