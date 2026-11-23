@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { normalizeDigits } from '../../../common/transforms/normalize-digits.transform';
+import { BloodGroup, BLOOD_GROUP_VALUES } from '../enums/blood-group.enum';
 
 export class UpdateOwnStudentProfileDto {
   @IsOptional()
@@ -30,4 +31,8 @@ export class UpdateOwnStudentProfileDto {
   @IsString()
   @MaxLength(100)
   guardianCity?: string;
+
+  @IsOptional()
+  @IsIn(BLOOD_GROUP_VALUES)
+  bloodGroup?: BloodGroup;
 }
