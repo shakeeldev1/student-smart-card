@@ -154,6 +154,7 @@ export class IndividualsService {
       fatherName: dto.fatherName ?? null,
       dateOfBirth: dto.dateOfBirth,
       gender: dto.gender,
+      bloodGroup: dto.bloodGroup,
       cnicNumber: dto.cnicNumber,
       contactNumber: dto.contactNumber ?? null,
       email: dto.email ?? null,

@@ -10,8 +10,10 @@ import {
   Max,
   MaxLength,
   Min,
+  IsIn,
 } from 'class-validator';
 import { Gender } from '../../students/enums/gender.enum';
+import { BloodGroup, BLOOD_GROUP_VALUES } from '../../students/enums/blood-group.enum';
 import { normalizeDigits } from '../../../common/transforms/normalize-digits.transform';
 import {
   MAX_PRODUCT_VARIANT,
@@ -42,6 +44,9 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsEnum(Gender)
   gender?: Gender;
+  @IsOptional()
+  @IsIn(BLOOD_GROUP_VALUES)
+  bloodGroup?: BloodGroup;
 
   @IsOptional()
   @IsString()

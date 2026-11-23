@@ -11,8 +11,10 @@ import {
   Max,
   MaxLength,
   Min,
+  IsIn,
 } from 'class-validator';
 import { Gender } from '../enums/gender.enum';
+import { BloodGroup, BLOOD_GROUP_VALUES } from '../enums/blood-group.enum';
 import { GuardianRelationship } from '../enums/guardian-relationship.enum';
 import { normalizeDigits } from '../../../common/transforms/normalize-digits.transform';
 import {
@@ -43,6 +45,9 @@ export class UpdateStudentDto {
   @IsOptional()
   @IsEnum(Gender)
   gender?: Gender;
+  @IsOptional()
+  @IsIn(BLOOD_GROUP_VALUES)
+  bloodGroup?: BloodGroup;
 
   @IsOptional()
   @Transform(normalizeDigits)

@@ -11,6 +11,7 @@ import {
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
 import { Gender } from '../../students/enums/gender.enum';
+import { BloodGroup } from '../../students/enums/blood-group.enum';
 import { ApplicationStatus } from '../../students/enums/application-status.enum';
 import { Company } from './company.entity';
 import { EmployeeCard } from './employee-card.entity';
@@ -51,6 +52,8 @@ export class Employee {
 
   @Column({ type: 'enum', enum: Gender, enumName: 'employees_gender_enum' })
   gender: Gender;
+  @Column({ type: 'varchar', length: 16, name: 'blood_group', default: BloodGroup.NOT_CONFIRMED })
+  bloodGroup: BloodGroup;
 
   /** The company's own employee ID / staff number. */
   @Column({ type: 'varchar', nullable: true })

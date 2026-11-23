@@ -144,6 +144,7 @@ export class EmployeesService {
       cnicNumber: dto.cnicNumber,
       dateOfBirth: dto.dateOfBirth,
       gender: dto.gender,
+      bloodGroup: dto.bloodGroup,
       employeeCode: dto.employeeCode ?? null,
       department: dto.department ?? null,
       designation: dto.designation ?? null,

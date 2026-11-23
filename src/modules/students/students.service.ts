@@ -154,6 +154,7 @@ export class StudentsService {
       motherName: dto.motherName ?? null,
       dateOfBirth: dto.dateOfBirth,
       gender: dto.gender,
+      bloodGroup: dto.bloodGroup,
       bFormNumber: dto.bFormNumber,
       className: className,
       rollNumber: await this.normalizeRollNumber(dto.rollNumber, institutionId),

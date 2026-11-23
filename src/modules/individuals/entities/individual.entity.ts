@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
 import { Gender } from '../../students/enums/gender.enum';
+import { BloodGroup } from '../../students/enums/blood-group.enum';
 import { ApplicationStatus } from '../../students/enums/application-status.enum';
 import { NomineeRelationship } from '../enums/nominee-relationship.enum';
 import { IndividualCard } from './individual-card.entity';
@@ -49,6 +50,8 @@ export class Individual {
 
   @Column({ type: 'enum', enum: Gender })
   gender: Gender;
+  @Column({ type: 'varchar', length: 16, name: 'blood_group', default: BloodGroup.NOT_CONFIRMED })
+  bloodGroup: BloodGroup;
 
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 13 })

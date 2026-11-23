@@ -15,6 +15,7 @@ import { Card } from '../../cards/entities/card.entity';
 import { SchoolClass } from '../../classes/entities/school-class.entity';
 import { Section } from '../../classes/entities/section.entity';
 import { Gender } from '../enums/gender.enum';
+import { BloodGroup } from '../enums/blood-group.enum';
 import { GuardianRelationship } from '../enums/guardian-relationship.enum';
 import { ApplicationStatus } from '../enums/application-status.enum';
 
@@ -43,6 +44,8 @@ export class Student {
 
   @Column({ type: 'enum', enum: Gender })
   gender: Gender;
+  @Column({ type: 'varchar', length: 16, name: 'blood_group', default: BloodGroup.NOT_CONFIRMED })
+  bloodGroup: BloodGroup;
 
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 13 })

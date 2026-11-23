@@ -13,8 +13,10 @@ import {
   MaxLength,
   Min,
   ValidateIf,
+  IsIn,
 } from 'class-validator';
 import { Gender } from '../enums/gender.enum';
+import { BloodGroup, BLOOD_GROUP_VALUES } from '../enums/blood-group.enum';
 import { GuardianRelationship } from '../enums/guardian-relationship.enum';
 import { normalizeDigits } from '../../../common/transforms/normalize-digits.transform';
 import {
@@ -41,6 +43,8 @@ export class CreateStudentDto {
 
   @IsEnum(Gender)
   gender: Gender;
+  @IsIn(BLOOD_GROUP_VALUES)
+  bloodGroup: BloodGroup;
 
   @Transform(normalizeDigits)
   @Matches(/^\d{13}$/, { message: 'bFormNumber must be a 13-digit number' })

@@ -9,6 +9,7 @@ import {
   Max,
   MaxLength,
   Min,
+  IsIn,
 } from 'class-validator';
 import { NomineeRelationship } from '../enums/nominee-relationship.enum';
 import { normalizeDigits } from '../../../common/transforms/normalize-digits.transform';
@@ -16,8 +17,13 @@ import {
   MAX_PRODUCT_VARIANT,
   MIN_PRODUCT_VARIANT,
 } from '../../../common/insurance/coverage.util';
+import { BloodGroup, BLOOD_GROUP_VALUES } from '../../students/enums/blood-group.enum';
 
 export class UpdateIndividualApplicationDto {
+  @IsOptional()
+  @IsIn(BLOOD_GROUP_VALUES)
+  bloodGroup?: BloodGroup;
+
   @IsOptional()
   @IsString()
   @MaxLength(150)
