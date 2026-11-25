@@ -5,11 +5,23 @@ import {
   Patch,
   Body,
   Param,
+  UseGuards,
 } from '@nestjs/common';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { UserRole } from '../users/enums/user-role.enum';
 import { ReferralService } from './services/referral.service';
 import { CreateReferralDto } from './dto/create-referral.dto';
 
+/**
+ * DEPRECATED (Phase 0). This controller is not registered in any module. Referral
+ * commissions now follow REFERRAL_AS_COMMISSION_SYSTEM.md. Until the module is removed,
+ * every route is restricted to admins so the unfinished TODO guards below can
+ * never expose referral data if the controller is mounted by mistake.
+ */
 @Controller('referrals')
+@UseGuards(RolesGuard)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 export class ReferralController {
   constructor(private readonly referralService: ReferralService) {}
 

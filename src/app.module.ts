@@ -26,6 +26,7 @@ import { EcommerceIntegrationModule } from './modules/ecommerce-integration/ecom
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { CommissionModule } from './modules/commission/commission.module';
 import { IntegrationEventsModule } from './modules/integration-events/integration-events.module';
+import { CommissionSyncModule } from './modules/commission-sync/commission-sync.module';
 
 @Module({
   imports: [
@@ -81,6 +82,7 @@ import { IntegrationEventsModule } from './modules/integration-events/integratio
     ReviewsModule,
     CommissionModule,
     IntegrationEventsModule,
+    CommissionSyncModule,
   ],
   controllers: [AppController],
   providers: [

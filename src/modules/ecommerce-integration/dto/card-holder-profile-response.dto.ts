@@ -76,6 +76,15 @@ export class CardHolderProfileResponseDto {
   institutionCity: string | null;
   institutionContact: string | null;
 
+  // --- Attribution (added 2026-11-24, additive). Consumers must treat them as optional.
+  /** The holder's school id. Students only; null for individuals and employees. */
+  institutionId: string | null;
+  /**
+   * The holder's franchise (district) for commission attribution: a student's school
+   * franchise, an individual's root franchise, null for employees.
+   */
+  franchiseId: string | null;
+
   // --- Employee cards only (added 2026-11-18; null for student and individual holders).
   /** Employer's name, for corporate (employee) cards. */
   companyName?: string | null;

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
 import { Payment } from '../payments/entities/payment.entity';
 import { PaymentStatus } from '../payments/enums/payment-status.enum';
+import { isUnsetAmount } from './utils/frozen-amount.util';
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
 import { Employee } from '../corporate/entities/employee.entity';
@@ -906,12 +907,11 @@ export class CommissionService {
     return { recorded };
   }
   /**
-   * Re-apply the current rate to confirmed, attributed registrations whose
-   * partner has NOT been paid out yet. This is what lets earnings update when a
-   * rate is set or changed after some payments were already confirmed (e.g. the
-   * rate was still 0 at confirmation). Partners who have received any payout are
-   * left untouched, so settled history is never rewritten. Also records
-   * commission on any confirmed-but-unrecorded rows.
+   * Fills in commission that was never priced: confirmed registrations whose amount is
+   * null or 0 because the rate was not set at confirmation. Such an amount takes the
+   * current rate once. Amounts that are already non-zero are frozen and are never
+   * re-priced, so a rate change only affects payments confirmed after it (Phase 0).
+   * Partners and managers that already received a payout are left untouched.
    */
   async recomputeUnpaid(): Promise<{ updated: number }> {
     // Partners that already received a payout — their numbers stay frozen.
@@ -944,11 +944,11 @@ export class CommissionService {
 
       let dirty = false;
 
-      // Re-apply the current primary rate (unless that partner was already paid).
+      // Price the primary commission only while it is unset (unless that partner was paid).
       if (
         payment.commissionChannel &&
         payment.commissionPartnerId &&
-        payment.commissionAmount != null &&
+        isUnsetAmount(payment.commissionAmount) &&
         !settled.has(payment.commissionPartnerId)
       ) {
         const amount = await this.getRate(
@@ -961,10 +961,10 @@ export class CommissionService {
         }
       }
 
-      // Re-apply the current area-override rate (unless that manager was paid).
+      // Price the area override only while it is unset (unless that manager was paid).
       if (
         payment.areaManagerId &&
-        payment.areaCommissionAmount != null &&
+        isUnsetAmount(payment.areaCommissionAmount) &&
         !settled.has(payment.areaManagerId)
       ) {
         const key = payment.studentId ? 'area_student' : 'area_employee';

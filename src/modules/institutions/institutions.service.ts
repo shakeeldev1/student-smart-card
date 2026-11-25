@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   Logger,
@@ -25,6 +26,13 @@ import { InstitutionType } from './enums/institution-type.enum';
 import { UpdateInstitutionDto } from './dto/update-institution.dto';
 import { parseDateRange } from '../../common/utils/date-range.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import { AreaManager } from '../area/entities/area-manager.entity';
+import { AreaLevel } from '../area/enums/area-level.enum';
+import { matchDistrictFranchise } from './utils/franchise-match.util';
+import {
+  isAdminFranchiseDecision,
+  shouldAutoLinkFranchise,
+} from './utils/franchise-link-rules';
 import type { Multer } from 'multer';
 
 export interface InstitutionAdminFilters {
@@ -60,6 +68,8 @@ export class InstitutionsService {
     private readonly institutionsRepository: Repository<Institution>,
     @InjectRepository(Student)
     private readonly studentsRepository: Repository<Student>,
+    @InjectRepository(AreaManager)
+    private readonly areaManagersRepository: Repository<AreaManager>,
     private readonly cloudinaryService: CloudinaryService,
     private readonly commissionService: CommissionService,
     @Inject(EMAIL_SERVICE)
@@ -248,12 +258,29 @@ export class InstitutionsService {
     return institution;
   }
 
+  /**
+   * The district-level franchise that matches a school's district, or null when there
+   * is no single match (Q17/Q18). Ambiguous matches are left for an admin to choose.
+   */
+  async findFranchiseIdForDistrict(district: string | null): Promise<string | null> {
+    const managers = await this.areaManagersRepository.find({
+      where: { level: AreaLevel.DISTRICT },
+      select: { id: true, level: true, district: true },
+    });
+    return matchDistrictFranchise(district, managers);
+  }
+
   async approve(id: string, approvedByUserId: string): Promise<Institution> {
     const institution = await this.findById(id);
     institution.approvalStatus = InstitutionApprovalStatus.APPROVED;
     institution.approvedByUserId = approvedByUserId;
     institution.approvedAt = new Date();
     institution.rejectionReason = null;
+    // Link the school to its franchise once. An existing link is kept, and a school an admin
+    // has decided on (including clearing it) is never re-linked automatically (Q17/Q18).
+    if (shouldAutoLinkFranchise(institution)) {
+      institution.franchiseId = await this.findFranchiseIdForDistrict(institution.district);
+    }
     const saved = await this.institutionsRepository.save(institution);
     // Assign a reference code on approval so it exists before the school asks.
     await this.ensureReferralCode(saved).catch(() => undefined);
@@ -352,6 +379,18 @@ export class InstitutionsService {
     dto: UpdateInstitutionDto,
   ): Promise<Institution> {
     const institution = await this.findById(id);
+    // Admin override of the franchise link: must be a district-level franchise, or null to clear.
+    if (dto.franchiseId) {
+      const isDistrictFranchise = await this.areaManagersRepository.exists({
+        where: { id: dto.franchiseId, level: AreaLevel.DISTRICT },
+      });
+      if (!isDistrictFranchise) {
+        throw new BadRequestException('franchiseId must be a district-level franchise');
+      }
+    }
+    if (isAdminFranchiseDecision(dto)) {
+      institution.franchiseDecidedByAdmin = true;
+    }
     Object.assign(institution, dto);
     return this.institutionsRepository.save(institution);
   }
@@ -364,7 +403,8 @@ export class InstitutionsService {
     if (!institution) {
       throw new NotFoundException('No institution found for this account');
     }
-    Object.assign(institution, dto);
+    // A school cannot change its own franchise; only admins can (Q18).
+    Object.assign(institution, { ...dto, franchiseId: institution.franchiseId });
     return this.institutionsRepository.save(institution);
   }
 

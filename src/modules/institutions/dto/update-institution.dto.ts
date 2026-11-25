@@ -4,12 +4,18 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
 } from 'class-validator';
 import { InstitutionType } from '../enums/institution-type.enum';
 
 export class UpdateInstitutionDto {
+  /** Admin only: the district franchise this school belongs to. Null clears it. Ignored on school self-service updates. */
+  @IsOptional()
+  @IsUUID()
+  franchiseId?: string | null;
+
   @IsOptional()
   @IsString()
   @MaxLength(255)

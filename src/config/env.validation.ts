@@ -70,6 +70,14 @@ export const envValidationSchema = Joi.object({
     .allow(''),
   SSC_EVENTS_SECRET: Joi.string().min(16).optional().allow(''),
 
+  // Purchase commission sync with SSC (commission design section 16). Same secret on both sides.
+  COMMISSION_EVENTS_SECRET: Joi.string().min(16).optional().allow(''),
+  // SSC endpoint that receives paid notices for ecommerce payouts (16.3).
+  SSC_COMMISSION_PAYOUT_URL: Joi.string()
+    .uri({ scheme: ['https', 'http'] })
+    .optional()
+    .allow(''),
+
   // How long a newly issued card is valid for.
   CARD_VALIDITY_MONTHS: Joi.number().integer().min(1).default(12),
 });

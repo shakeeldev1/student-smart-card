@@ -11,6 +11,7 @@ import {
 import { User } from '../../users/entities/user.entity';
 import { InstitutionType } from '../enums/institution-type.enum';
 import { InstitutionApprovalStatus } from '../enums/institution-approval-status.enum';
+import { AreaManager } from '../../area/entities/area-manager.entity';
 
 @Entity('institutions')
 export class Institution {
@@ -106,6 +107,25 @@ export class Institution {
 
   @Column({ type: 'varchar', nullable: true })
   rejectionReason: string | null;
+
+  /**
+   * The franchise (district-level area manager) this school belongs to. Linked on
+   * approval by matching the district; an admin can override it (Q17/Q18).
+   */
+  @Index('IDX_institutions_franchise_id')
+  @Column({ type: 'uuid', name: 'franchise_id', nullable: true })
+  franchiseId: string | null;
+
+  @ManyToOne(() => AreaManager, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'franchise_id', foreignKeyConstraintName: 'FK_institutions_franchise_id' })
+  franchise: AreaManager | null;
+
+  /**
+   * True once an admin has set the franchise (including clearing it). Approval never
+   * re-links a school that has an admin decision (Q17/Q18).
+   */
+  @Column({ type: 'boolean', name: 'franchise_decided_by_admin', default: false })
+  franchiseDecidedByAdmin: boolean;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
