@@ -3,8 +3,6 @@
 /node_modules
 
 # env (may contain secrets)
-.env
-.env.*
 !.env.example
 
 # logs

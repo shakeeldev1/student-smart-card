@@ -1,3 +1,4 @@
+import { attachMembershipPaymentStatus, WithPaymentStatus } from '../../common/payments/membership-payment-status';
 import {
   BadRequestException,
   ConflictException,
@@ -301,7 +302,7 @@ export class StudentsService {
   async findAllForUser(
     currentUser: JwtPayload,
     filters: StudentFilters = {},
-  ): Promise<Student[]> {
+  ): Promise<WithPaymentStatus<Student>[]> {
     const qb = this.studentsRepository
       .createQueryBuilder('student')
       .leftJoinAndSelect('student.card', 'card')
@@ -366,7 +367,7 @@ export class StudentsService {
     if (currentUser.role !== UserRole.SCHOOL) {
       await this.guardianBudget.annotateOrder(rows);
     }
-    return rows;
+    return attachMembershipPaymentStatus(this.paymentsRepository, 'studentId', rows);
   }
 
   async uploadPhoto(
