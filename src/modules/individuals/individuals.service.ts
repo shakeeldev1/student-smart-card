@@ -1,3 +1,4 @@
+import { attachMembershipPaymentStatus, WithPaymentStatus } from '../../common/payments/membership-payment-status';
 import {
   BadRequestException,
   ConflictException,
@@ -407,7 +408,9 @@ export class IndividualsService {
     return this.individualsRepository.save(individual);
   }
 
-  async findAllAdmin(filters: IndividualFilters = {}): Promise<Individual[]> {
+  async findAllAdmin(
+    filters: IndividualFilters = {},
+  ): Promise<WithPaymentStatus<Individual>[]> {
     const qb = this.individualsRepository
       .createQueryBuilder('individual')
       .leftJoinAndSelect('individual.card', 'card')
@@ -457,7 +460,7 @@ export class IndividualsService {
       if (i.user) delete (i.user as { passwordHash?: string }).passwordHash;
     }
     await this.guardianBudget.annotateOrder(rows);
-    return rows;
+    return attachMembershipPaymentStatus(this.paymentsRepository, 'individualId', rows);
   }
 
   /**

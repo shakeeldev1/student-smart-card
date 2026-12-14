@@ -1,3 +1,4 @@
+import { attachMembershipPaymentStatus, WithPaymentStatus } from '../../common/payments/membership-payment-status';
 import {
   BadRequestException,
   ConflictException,
@@ -221,7 +222,7 @@ export class EmployeesService {
   async findAllForUser(
     currentUser: JwtPayload,
     filters: EmployeeFilters = {},
-  ): Promise<Employee[]> {
+  ): Promise<WithPaymentStatus<Employee>[]> {
     const qb = this.employeesRepository
       .createQueryBuilder('employee')
       .leftJoinAndSelect('employee.card', 'card')
@@ -274,7 +275,7 @@ export class EmployeesService {
     if (currentUser.role !== UserRole.CORPORATE) {
       await this.guardianBudget.annotateOrder(rows);
     }
-    return rows;
+    return attachMembershipPaymentStatus(this.paymentsRepository, 'employeeId', rows);
   }
 
   async uploadPhoto(
