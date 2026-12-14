@@ -36,19 +36,19 @@ export class UpdatePaymentSettingsDto {
   // Membership-only fee (PKR) per registration type, for registrations with no takaful plan.
   @IsOptional()
   @IsInt()
-  @Min(0)
+  @Min(1)
   @Max(1_000_000)
   membershipFeeStudent?: number;
 
   @IsOptional()
   @IsInt()
-  @Min(0)
+  @Min(1)
   @Max(1_000_000)
   membershipFeeIndividual?: number;
 
   @IsOptional()
   @IsInt()
-  @Min(0)
+  @Min(1)
   @Max(1_000_000)
   membershipFeeEmployee?: number;
 
