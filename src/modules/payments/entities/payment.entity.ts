@@ -49,12 +49,16 @@ export class Payment {
   @JoinColumn({ name: 'employeeId' })
   employee?: Employee | null;
 
-  /** Fee in PKR = productVariant × 1,000, snapshotted at submission. */
+  /**
+   * Fee in PKR snapshotted at submission: productVariant × 1,000 for a plan, or the membership fee
+   * for a membership-only registration.
+   */
   @Column({ type: 'int' })
   amount: number;
 
-  @Column({ type: 'int' })
-  productVariant: number;
+  /** Plan variant (1–10). Null for a membership-only registration, which has no plan. */
+  @Column({ type: 'int', nullable: true })
+  productVariant: number | null;
 
   @Column({ type: 'enum', enum: PaymentMethod, default: PaymentMethod.MANUAL_BANK_TRANSFER })
   method: PaymentMethod;

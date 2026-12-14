@@ -10,6 +10,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
+import { PaymentSettings } from '../payments/entities/payment-settings.entity';
+import { membershipFeeFor, registrationOrMembershipFee } from '../../common/payments/registration-fee.util';
 import { randomBytes } from 'crypto';
 import { Student } from './entities/student.entity';
 import { CreateStudentDto } from './dto/create-student.dto';
@@ -31,7 +33,6 @@ import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { ApplicationStatus } from './enums/application-status.enum';
 import { InstitutionApprovalStatus } from '../institutions/enums/institution-approval-status.enum';
 import { parseDateRange } from '../../common/utils/date-range.util';
-import { registrationFeeForVariant } from '../../common/payments/registration-fee.util';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
 import { Payment } from '../payments/entities/payment.entity';
@@ -58,6 +59,8 @@ export class StudentsService {
     private readonly studentsRepository: Repository<Student>,
     @InjectRepository(Payment)
     private readonly paymentsRepository: Repository<Payment>,
+    @InjectRepository(PaymentSettings)
+    private readonly paymentSettingsRepository: Repository<PaymentSettings>,
     private readonly institutionsService: InstitutionsService,
     private readonly usersService: UsersService,
     private readonly cardsService: CardsService,
@@ -281,7 +284,11 @@ export class StudentsService {
     const frontendUrl =
       this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
     const link = `${frontendUrl}/track/${student.publicToken}`;
-    const fee = registrationFeeForVariant(student.productVariant);
+    const settings = await this.paymentSettingsRepository.findOne({ where: {} });
+    const fee = registrationOrMembershipFee(
+      student.productVariant,
+      membershipFeeFor(settings, 'student'),
+    );
     await this.emailService.sendPaymentLinkEmail(
       recipient,
       student.fullName,
@@ -609,17 +616,15 @@ export class StudentsService {
 
   async approve(operatorId: string, id: string): Promise<Student> {
     const student = await this.findByIdOrThrow(id);
-    // Plan holders can be approved only once their fee is confirmed; membership-only
-    // registrations carry no fee, so they are not blocked.
-    if (student.planOptIn !== false) {
-      const payment = await this.paymentsRepository.findOne({
-        where: { studentId: id },
-      });
-      if (payment?.status !== PaymentStatus.CONFIRMED) {
-        throw new BadRequestException(
-          'Payment must be confirmed before this application can be approved.',
-        );
-      }
+    // Every registration is approved only after its fee is confirmed: the plan fee, or the
+    // membership fee for a registration without a plan.
+    const payment = await this.paymentsRepository.findOne({
+      where: { studentId: id },
+    });
+    if (payment?.status !== PaymentStatus.CONFIRMED) {
+      throw new BadRequestException(
+        'Payment must be confirmed before this application can be approved.',
+      );
     }
     student.status = ApplicationStatus.APPROVED;
     student.reviewedByUserId = operatorId;

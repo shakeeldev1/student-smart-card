@@ -10,7 +10,11 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import type { Multer } from 'multer';
-import { registrationFeeForVariant } from '../../common/payments/registration-fee.util';
+import {
+  membershipFeeFor,
+  registrationOrMembershipFee,
+  RegistrationKind,
+} from '../../common/payments/registration-fee.util';
 import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { UserRole } from '../users/enums/user-role.enum';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
@@ -297,14 +301,14 @@ export class PaymentsService {
     if (actor.role !== UserRole.ADMIN && student.institution?.ownerUserId !== actor.sub) {
       throw new ForbiddenException('This student does not belong to your school');
     }
-    const amount = this.requireFee(student.productVariant);
+    const amount = this.requireFee(student.productVariant, await this.membershipFee('student'));
     const payer = await this.resolvePayer(actor.role === UserRole.ADMIN ? null : actor.sub, {
       email: student.email,
       name: student.fullName,
     });
     const payment = await this.upsert(
       { studentId },
-      student.productVariant as number,
+      student.productVariant,
       amount,
       dto,
       file,
@@ -323,14 +327,14 @@ export class PaymentsService {
     if (!individual) {
       throw new NotFoundException('No application found for this account');
     }
-    const amount = this.requireFee(individual.productVariant);
+    const amount = this.requireFee(individual.productVariant, await this.membershipFee('individual'));
     const payer = await this.resolvePayer(userId, {
       email: individual.email,
       name: individual.fullName,
     });
     const payment = await this.upsert(
       { individualId: individual.id },
-      individual.productVariant as number,
+      individual.productVariant,
       amount,
       dto,
       file,
@@ -356,14 +360,14 @@ export class PaymentsService {
     if (actor.role !== UserRole.ADMIN && employee.company?.ownerUserId !== actor.sub) {
       throw new ForbiddenException('This employee does not belong to your company');
     }
-    const amount = this.requireFee(employee.productVariant);
+    const amount = this.requireFee(employee.productVariant, await this.membershipFee('employee'));
     const payer = await this.resolvePayer(actor.role === UserRole.ADMIN ? null : actor.sub, {
       email: employee.email,
       name: employee.fullName,
     });
     const payment = await this.upsert(
       { employeeId },
-      employee.productVariant as number,
+      employee.productVariant,
       amount,
       dto,
       file,
@@ -373,12 +377,24 @@ export class PaymentsService {
     return payment;
   }
 
-  private requireFee(variant: number | null): number {
-    const amount = registrationFeeForVariant(variant);
+  /** Fee for a registration: its plan's fee, or the membership fee when it has no plan. */
+  async feeFor(
+    kind: RegistrationKind,
+    variant: number | null | undefined,
+  ): Promise<number | null> {
+    return registrationOrMembershipFee(variant, await this.membershipFee(kind));
+  }
+
+  /** The membership fee set by the admin (payment settings). */
+  private async membershipFee(kind: RegistrationKind): Promise<number> {
+    return membershipFeeFor(await this.getSettings(), kind);
+  }
+
+  /** The fee to charge: the plan's fee, or the membership fee when there is no plan. */
+  private requireFee(variant: number | null, membershipFee: number): number {
+    const amount = registrationOrMembershipFee(variant, membershipFee);
     if (amount === null) {
-      throw new BadRequestException(
-        'This registration has no takaful plan, so no registration fee applies.',
-      );
+      throw new BadRequestException('This registration has an invalid takaful plan variant.');
     }
     return amount;
   }
@@ -420,7 +436,7 @@ export class PaymentsService {
       contact = { email: employee.email, name: employee.fullName };
     }
 
-    const amount = this.requireFee(variant);
+    const amount = this.requireFee(variant, await this.membershipFee(kind));
     const note = reference?.trim() || 'Offline / cash payment (confirmed by admin)';
 
     const existing = await this.paymentsRepository.findOne({ where: key });
@@ -432,7 +448,7 @@ export class PaymentsService {
       existing ??
       this.paymentsRepository.create({ ...key, batchId: null, proofImageUrl: null });
     payment.amount = amount;
-    payment.productVariant = variant as number;
+    payment.productVariant = variant;
     payment.method = PaymentMethod.CASH;
     payment.status = PaymentStatus.CONFIRMED;
     payment.reference = note;
@@ -451,7 +467,7 @@ export class PaymentsService {
 
   private async upsert(
     key: { studentId?: string; individualId?: string; employeeId?: string },
-    productVariant: number,
+    productVariant: number | null,
     amount: number,
     dto: SubmitPaymentDto,
     file: Multer.File,
@@ -478,7 +494,7 @@ export class PaymentsService {
    */
   private async upsertWithProof(
     key: { studentId?: string; individualId?: string; employeeId?: string },
-    productVariant: number,
+    productVariant: number | null,
     amount: number,
     proof: {
       proofImageUrl: string;
@@ -556,7 +572,7 @@ export class PaymentsService {
     outstandingCount: number;
   }> {
     const students = await this.studentsRepository.find({
-      where: { institution: { ownerUserId: actor.sub }, planOptIn: true },
+      where: { institution: { ownerUserId: actor.sub } },
       relations: { institution: true, section: true },
       order: { createdAt: 'DESC' },
     });
@@ -566,6 +582,7 @@ export class PaymentsService {
       : [];
     const byStudent = new Map(payments.map((p) => [p.studentId as string, p]));
 
+    const membershipFee = await this.membershipFee('student');
     let totalOutstanding = 0;
     let outstandingCount = 0;
     const items = students.map((s) => {
@@ -573,7 +590,7 @@ export class PaymentsService {
       const paymentStatus = payment ? payment.status : 'none';
       const needsPayment =
         paymentStatus === 'none' || paymentStatus === PaymentStatus.REJECTED;
-      const fee = registrationFeeForVariant(s.productVariant);
+      const fee = registrationOrMembershipFee(s.productVariant, membershipFee);
       if (needsPayment && fee) {
         totalOutstanding += fee;
         outstandingCount += 1;
@@ -623,7 +640,8 @@ export class PaymentsService {
     }
 
     // Snapshot each fee; block the batch if any selected student has no variant.
-    const fees = students.map((s) => ({ student: s, amount: this.requireFee(s.productVariant) }));
+    const membershipFee = await this.membershipFee('student');
+    const fees = students.map((s) => ({ student: s, amount: this.requireFee(s.productVariant, membershipFee) }));
 
     // Skip any student already confirmed (nothing to pay).
     const existing = await this.paymentsRepository.find({
@@ -651,7 +669,7 @@ export class PaymentsService {
 
     let totalAmount = 0;
     for (const { student, amount } of payable) {
-      await this.upsertWithProof({ studentId: student.id }, student.productVariant as number, amount, {
+      await this.upsertWithProof({ studentId: student.id }, student.productVariant, amount, {
         proofImageUrl: uploaded.url,
         proofImagePublicId: uploaded.publicId,
         reference: reference ?? null,
@@ -749,7 +767,7 @@ export class PaymentsService {
     outstandingCount: number;
   }> {
     const employees = await this.employeesRepository.find({
-      where: { company: { ownerUserId: actor.sub }, planOptIn: true },
+      where: { company: { ownerUserId: actor.sub } },
       relations: { company: true },
       order: { createdAt: 'DESC' },
     });
@@ -759,6 +777,7 @@ export class PaymentsService {
       : [];
     const byEmployee = new Map(payments.map((p) => [p.employeeId as string, p]));
 
+    const membershipFee = await this.membershipFee('employee');
     let totalOutstanding = 0;
     let outstandingCount = 0;
     const items = employees.map((e) => {
@@ -766,7 +785,7 @@ export class PaymentsService {
       const paymentStatus = payment ? payment.status : 'none';
       const needsPayment =
         paymentStatus === 'none' || paymentStatus === PaymentStatus.REJECTED;
-      const fee = registrationFeeForVariant(e.productVariant);
+      const fee = registrationOrMembershipFee(e.productVariant, membershipFee);
       if (needsPayment && fee) {
         totalOutstanding += fee;
         outstandingCount += 1;
@@ -810,7 +829,8 @@ export class PaymentsService {
       }
     }
 
-    const fees = employees.map((e) => ({ employee: e, amount: this.requireFee(e.productVariant) }));
+    const membershipFee = await this.membershipFee('employee');
+    const fees = employees.map((e) => ({ employee: e, amount: this.requireFee(e.productVariant, membershipFee) }));
     const existing = await this.paymentsRepository.find({ where: { employeeId: In(unique) } });
     const confirmed = new Set(
       existing.filter((p) => p.status === PaymentStatus.CONFIRMED).map((p) => p.employeeId),
@@ -836,7 +856,7 @@ export class PaymentsService {
     for (const { employee, amount } of payable) {
       await this.upsertWithProof(
         { employeeId: employee.id },
-        employee.productVariant as number,
+        employee.productVariant,
         amount,
         {
           proofImageUrl: uploaded.url,
@@ -901,7 +921,7 @@ export class PaymentsService {
         },
         payment: this.publicPayment(payment),
         settings,
-        fee: registrationFeeForVariant(student.productVariant),
+        fee: registrationOrMembershipFee(student.productVariant, membershipFeeFor(settings, 'student')),
       };
     }
 
@@ -928,7 +948,7 @@ export class PaymentsService {
         },
         payment: this.publicPayment(payment),
         settings,
-        fee: registrationFeeForVariant(employee.productVariant),
+        fee: registrationOrMembershipFee(employee.productVariant, membershipFeeFor(settings, 'employee')),
       };
     }
 
@@ -942,11 +962,11 @@ export class PaymentsService {
   ): Promise<Payment> {
     const student = await this.studentsRepository.findOne({ where: { publicToken: token } });
     if (student) {
-      const amount = this.requireFee(student.productVariant);
+      const amount = this.requireFee(student.productVariant, await this.membershipFee('student'));
       const payer: Payer = { email: student.email, name: student.fullName };
       const payment = await this.upsert(
         { studentId: student.id },
-        student.productVariant as number,
+        student.productVariant,
         amount,
         dto,
         file,
@@ -957,11 +977,11 @@ export class PaymentsService {
     }
     const employee = await this.employeesRepository.findOne({ where: { publicToken: token } });
     if (employee) {
-      const amount = this.requireFee(employee.productVariant);
+      const amount = this.requireFee(employee.productVariant, await this.membershipFee('employee'));
       const payer: Payer = { email: employee.email, name: employee.fullName };
       const payment = await this.upsert(
         { employeeId: employee.id },
-        employee.productVariant as number,
+        employee.productVariant,
         amount,
         dto,
         file,

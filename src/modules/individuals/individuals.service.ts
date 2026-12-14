@@ -527,17 +527,15 @@ export class IndividualsService {
 
   async approve(operatorId: string, id: string): Promise<Individual> {
     const individual = await this.findByIdOrThrow(id);
-    // Plan holders can be approved only once their fee is confirmed; membership-only
-    // registrations carry no fee, so they are not blocked.
-    if (individual.planOptIn !== false) {
-      const payment = await this.paymentsRepository.findOne({
-        where: { individualId: id },
-      });
-      if (payment?.status !== PaymentStatus.CONFIRMED) {
-        throw new BadRequestException(
-          'Payment must be confirmed before this application can be approved.',
-        );
-      }
+    // Every registration is approved only after its fee is confirmed: the plan fee, or the
+    // membership fee for a registration without a plan.
+    const payment = await this.paymentsRepository.findOne({
+      where: { individualId: id },
+    });
+    if (payment?.status !== PaymentStatus.CONFIRMED) {
+      throw new BadRequestException(
+        'Payment must be confirmed before this application can be approved.',
+      );
     }
     individual.status = ApplicationStatus.APPROVED;
     individual.reviewedByUserId = operatorId;

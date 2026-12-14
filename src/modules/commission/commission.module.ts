@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Payment } from '../payments/entities/payment.entity';
+import { PaymentSettings } from '../payments/entities/payment-settings.entity';
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
 import { Employee } from '../corporate/entities/employee.entity';
@@ -24,6 +25,7 @@ import { CloudinaryModule } from '../cloudinary/cloudinary.module';
     CloudinaryModule,
     TypeOrmModule.forFeature([
       Payment,
+      PaymentSettings,
       Student,
       Individual,
       Employee,

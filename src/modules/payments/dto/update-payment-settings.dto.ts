@@ -1,4 +1,4 @@
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class UpdatePaymentSettingsDto {
   @IsOptional()
@@ -32,4 +32,36 @@ export class UpdatePaymentSettingsDto {
   @IsString()
   @MaxLength(4000)
   qrData?: string;
+
+  // Membership-only fee (PKR) per registration type, for registrations with no takaful plan.
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1_000_000)
+  membershipFeeStudent?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1_000_000)
+  membershipFeeIndividual?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1_000_000)
+  membershipFeeEmployee?: number;
+
+  // Whether commission is paid on membership fees, per registration type.
+  @IsOptional()
+  @IsBoolean()
+  membershipCommissionStudent?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  membershipCommissionIndividual?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  membershipCommissionEmployee?: boolean;
 }

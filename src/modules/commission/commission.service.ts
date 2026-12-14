@@ -16,6 +16,11 @@ import {
 } from './entities/commission-payout-request.entity';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { AreaManager } from '../area/entities/area-manager.entity';
+import { PaymentSettings } from '../payments/entities/payment-settings.entity';
+import {
+  membershipCommissionOn,
+  RegistrationKind,
+} from '../../common/payments/registration-fee.util';
 import { AreaLevel } from '../area/enums/area-level.enum';
 import {
   CommissionChannel,
@@ -89,6 +94,8 @@ export class CommissionService {
     private readonly employeesRepository: Repository<Employee>,
     @InjectRepository(AreaManager)
     private readonly areaManagersRepository: Repository<AreaManager>,
+    @InjectRepository(PaymentSettings)
+    private readonly paymentSettingsRepository: Repository<PaymentSettings>,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -183,6 +190,20 @@ export class CommissionService {
   async recordForPayment(payment: Payment): Promise<void> {
     if (payment.status !== PaymentStatus.CONFIRMED) return;
     const variant = payment.productVariant;
+
+    // A membership fee (no plan) earns commission only when the admin has switched it on for that type.
+    if (variant == null) {
+      const kind: RegistrationKind | null = payment.studentId
+        ? 'student'
+        : payment.employeeId
+          ? 'employee'
+          : payment.individualId
+            ? 'individual'
+            : null;
+      if (!kind) return;
+      const settings = await this.paymentSettingsRepository.findOne({ where: {} });
+      if (!membershipCommissionOn(settings, kind)) return;
+    }
 
     // Resolve the source once: its primary partner and (for students/employees)
     // its geographic area for the district override.
@@ -543,7 +564,7 @@ export class CommissionService {
       id: string;
       name: string;
       type: 'student' | 'employee';
-      productVariant: number;
+      productVariant: number | null;
       amount: number;
       date: Date;
     }>

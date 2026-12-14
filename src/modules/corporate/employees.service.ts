@@ -20,7 +20,6 @@ import { CardsService } from '../cards/cards.service';
 import { PaymentsService } from '../payments/payments.service';
 import { UsersService } from '../users/users.service';
 import { User } from '../users/entities/user.entity';
-import { registrationFeeForVariant } from '../../common/payments/registration-fee.util';
 import { Payment } from '../payments/entities/payment.entity';
 import { PaymentStatus } from '../payments/enums/payment-status.enum';
 import { ApplicationStatus } from '../students/enums/application-status.enum';
@@ -68,7 +67,7 @@ export interface PaymentSummary {
   id: string;
   status: PaymentStatus;
   amount: number;
-  productVariant: number;
+  productVariant: number | null;
   reference: string | null;
   proofImageUrl: string | null;
   rejectionReason: string | null;
@@ -470,7 +469,7 @@ export class EmployeesService {
     const frontendUrl =
       this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
     const link = `${frontendUrl}/track/${employee.publicToken}`;
-    const fee = registrationFeeForVariant(employee.productVariant);
+    const fee = await this.paymentsService.feeFor('employee', employee.productVariant);
     await this.emailService.sendPaymentLinkEmail(
       employee.email,
       employee.fullName,
@@ -585,12 +584,20 @@ export class EmployeesService {
 
   // ---- EFU decisions (approval gated on a confirmed payment) ----
 
-  /** Admin approval of a membership-only registration: no plan, no payment, no EFU step. */
+  /**
+   * Admin approval of a membership-only registration: no plan and no EFU step, but the membership
+   * fee must be confirmed first, like every other registration.
+   */
   async approveMembership(adminId: string, id: string): Promise<Employee> {
     const employee = await this.findByIdOrThrow(id);
     if (employee.planOptIn !== false) {
       throw new BadRequestException(
         'Only membership-only registrations are approved here.',
+      );
+    }
+    if (!(await this.paymentsService.isConfirmedForEmployee(id))) {
+      throw new BadRequestException(
+        'Payment must be confirmed before this application can be approved.',
       );
     }
     if (employee.status !== ApplicationStatus.PENDING) {

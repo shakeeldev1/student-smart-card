@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Student } from './entities/student.entity';
 import { Payment } from '../payments/entities/payment.entity';
+import { PaymentSettings } from '../payments/entities/payment-settings.entity';
 import { StudentsService } from './students.service';
 import { StudentsController } from './students.controller';
 import { InstitutionsModule } from '../institutions/institutions.module';
@@ -13,7 +14,7 @@ import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module'
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Student, Payment]),
+    TypeOrmModule.forFeature([Student, Payment, PaymentSettings]),
     InstitutionsModule,
     CardsModule,
     GuardianBudgetModule,

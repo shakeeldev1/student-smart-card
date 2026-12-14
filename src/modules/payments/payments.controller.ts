@@ -59,6 +59,7 @@ export class PaymentsController {
   @Get('settings')
   @Roles(
     UserRole.SCHOOL,
+    UserRole.CORPORATE,
     UserRole.INDIVIDUAL,
     UserRole.ADMIN,
     UserRole.OPERATOR,
