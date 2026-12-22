@@ -5,6 +5,7 @@ import { FranchiseSettings } from './entities/franchise-settings.entity';
 import { Institution } from '../institutions/entities/institution.entity';
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
+import { Company } from '../corporate/entities/company.entity';
 import { Referral } from '../referrals/entities/referral.entity';
 import { UsersModule } from '../users/users.module';
 import { AreaService } from './area.service';
@@ -20,6 +21,7 @@ import { CommissionModule } from '../commission/commission.module';
       Institution,
       Student,
       Individual,
+      Company,
       Referral,
     ]),
     UsersModule,

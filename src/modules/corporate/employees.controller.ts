@@ -142,6 +142,36 @@ export class EmployeesController {
     return this.employeesService.verifyMyCard(userId, code);
   }
 
+  /** Employee edits own contact details. Logged. */
+  @Patch('me')
+  @Roles(UserRole.EMPLOYEE)
+  updateMyProfile(@CurrentUser('sub') userId: string, @Body() dto: UpdateEmployeeDto) {
+    return this.employeesService.updateOwnProfile(userId, dto);
+  }
+
+  /** Employee's own photo. Waits for admin approval once the card is active. */
+  @Post('me/photo')
+  @Roles(UserRole.EMPLOYEE)
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_PHOTO_SIZE_BYTES },
+    }),
+  )
+  uploadMyPhoto(
+    @CurrentUser('sub') userId: string,
+    @UploadedFile() file?: Multer.File,
+  ) {
+    return this.employeesService.uploadOwnPhoto(userId, assertImage(file));
+  }
+
+  /** Employee asks to change identity details. An admin approves. */
+  @Post('me/change-requests')
+  @Roles(UserRole.EMPLOYEE)
+  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: UpdateEmployeeDto) {
+    return this.employeesService.requestOwnChanges(userId, dto);
+  }
+
   // ---- Company / admin management ----
 
   @Get()

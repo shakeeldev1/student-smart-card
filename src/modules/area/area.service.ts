@@ -25,6 +25,7 @@ import { Institution } from '../institutions/entities/institution.entity';
 import { InstitutionApprovalStatus } from '../institutions/enums/institution-approval-status.enum';
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
+import { Company } from '../corporate/entities/company.entity';
 import { Referral } from '../referrals/entities/referral.entity';
 import { ApplicationStatus } from '../students/enums/application-status.enum';
 import { Gender } from '../students/enums/gender.enum';
@@ -71,6 +72,8 @@ export class AreaService {
     private readonly referralsRepository: Repository<Referral>,
     @InjectRepository(FranchiseSettings)
     private readonly franchiseSettingsRepository: Repository<FranchiseSettings>,
+    @InjectRepository(Company)
+    private readonly companiesRepository: Repository<Company>,
     private readonly usersService: UsersService,
     private readonly config: ConfigService,
     @Inject(EMAIL_SERVICE)
@@ -838,16 +841,137 @@ export class AreaService {
   }
 
   /** Admin view of one manager's earnings by source and the people they referred. */
+  /**
+   * Full profile of one franchise for the admin detail page: account, area, earnings, payouts and every
+   * school, company and person whose earnings come to it. Internal ids are not part of what the page shows.
+   */
   async getManagerDetailsForAdmin(managerId: string) {
-    const manager = await this.managersRepository.findOne({ where: { id: managerId } });
+    const manager = await this.managersRepository.findOne({
+      where: { id: managerId },
+      relations: { user: true },
+    });
     if (!manager) {
       throw new NotFoundException('Area manager not found');
     }
-    const [earnings, referrals] = await Promise.all([
-      this.commissionService.listManagerEarnings(manager.id),
-      this.getReferrals(manager.id),
-    ]);
-    return { earnings, referrals };
+    if (!manager.franchiseCode) await this.ensureFranchiseCode(manager);
+    const frontendUrl = this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
+
+    const [counts, summaries, payouts, payoutRequests, earnings, areaRegistrations, people, schools, companies] =
+      await Promise.all([
+        this.getReferralCounts([manager.id]),
+        this.commissionService.getManagerSummaries([manager.id]),
+        this.commissionService.listPayouts(CommissionChannel.FRANCHISE, manager.id),
+        this.commissionService.listPayoutRequests(CommissionChannel.FRANCHISE, manager.id),
+        this.commissionService.listManagerEarnings(manager.id),
+        this.commissionService.listAreaRegistrations(manager.id),
+        this.individualsRepository.find({
+          where: { rootFranchiseId: manager.id },
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+            contactNumber: true,
+            status: true,
+            createdAt: true,
+            franchiseId: true,
+          },
+          order: { createdAt: 'DESC' },
+        }),
+        this.getLinkedSchools(manager.id),
+        this.getLinkedCompanies(manager.id),
+      ]);
+    const s = summaries.get(manager.id);
+
+    return {
+      account: this.toDetail(
+        manager,
+        manager.user?.email ?? '',
+        manager.user?.name ?? '',
+        manager.user?.phone ?? null,
+        manager.user?.isActive ?? false,
+        Boolean(manager.setupToken),
+      ),
+      franchise: {
+        referralLink: `${frontendUrl}/register/individual?ref=${encodeURIComponent(manager.franchiseCode ?? '')}`,
+        totalReferrals: counts.get(manager.id) ?? 0,
+        confirmedReferrals: s?.confirmedRegistrations ?? 0,
+        earned: s?.earned ?? 0,
+        paid: s?.paid ?? 0,
+        outstanding: s?.outstanding ?? 0,
+        franchiseEarned: s?.franchiseEarned ?? 0,
+        areaEarned: s?.areaEarned ?? 0,
+        referralEarned: s?.referralEarned ?? 0,
+        areaRegistrations: s?.areaCount ?? 0,
+        referralRegistrations: s?.referralCount ?? 0,
+      },
+      payouts: payouts.map((p) => ({
+        amount: p.amount,
+        reference: p.reference,
+        paidAt: p.paidAt,
+      })),
+      payoutRequests: payoutRequests.map((r) => ({
+        amount: r.amount,
+        status: r.status,
+        bankName: r.bankName,
+        accountNumber: r.accountNumber,
+        accountHolderName: r.accountHolderName,
+        paymentReference: r.paymentReference,
+        adminNote: r.adminNote,
+        createdAt: r.createdAt,
+        reviewedAt: r.reviewedAt,
+      })),
+      earnings,
+      areaRegistrations,
+      people: people.map(({ franchiseId, ...person }) => ({
+        ...person,
+        joinedVia: franchiseId === manager.id ? 'Franchise code' : 'Referral chain',
+      })),
+      schools,
+      companies,
+    };
+  }
+
+  private async getLinkedSchools(managerId: string) {
+    const schools = await this.institutionsRepository.find({
+      where: { franchiseId: managerId },
+      order: { name: 'ASC' },
+    });
+    if (schools.length === 0) return [];
+    const counts = await this.studentsRepository
+      .createQueryBuilder('student')
+      .select('student.institutionId', 'institutionId')
+      .addSelect('COUNT(*)', 'count')
+      .where('student.institutionId IN (:...ids)', { ids: schools.map((s) => s.id) })
+      .groupBy('student.institutionId')
+      .getRawMany<{ institutionId: string; count: string }>();
+    const studentCounts = new Map(counts.map((r) => [r.institutionId, Number(r.count)]));
+    return schools.map((s) => ({
+      name: s.name,
+      type: s.type,
+      province: s.province,
+      region: s.region,
+      district: s.district,
+      city: s.city,
+      approvalStatus: s.approvalStatus,
+      students: studentCounts.get(s.id) ?? 0,
+      linkedBy: s.franchiseDecidedByAdmin ? 'Admin or signup code' : 'District match',
+    }));
+  }
+
+  private async getLinkedCompanies(managerId: string) {
+    const companies = await this.companiesRepository.find({
+      where: { franchiseId: managerId },
+      order: { name: 'ASC' },
+    });
+    return companies.map((c) => ({
+      name: c.name,
+      province: c.province,
+      region: c.region,
+      district: c.district,
+      approvalStatus: c.approvalStatus,
+      declaredEmployees: c.numberOfEmployees,
+      linkedBy: c.franchiseDecidedByAdmin ? 'Admin or signup code' : 'District match',
+    }));
   }
 
   /** Manager-facing franchise summary: code, counts, earned/paid/outstanding. */

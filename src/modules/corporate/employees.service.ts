@@ -42,6 +42,17 @@ import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { GuardianBudgetService } from '../guardian-budget/guardian-budget.service';
 import { IntegrationEventsService } from '../integration-events/integration-events.service';
 import { parseDateRange } from '../../common/utils/date-range.util';
+import { ActorRef, ProfileAuditService, holderOf } from '../profile-changes/profile-audit.service';
+import {
+  ProfileChangeRequestsService,
+  asProfileRecord,
+} from '../profile-changes/profile-change-requests.service';
+import {
+  HOLDER_DIRECT_FIELDS,
+  asRecord,
+  diffFields,
+  pickDefined,
+} from '../profile-changes/profile-changes.policy';
 import type { Multer } from 'multer';
 
 export interface EmployeeFilters {
@@ -99,6 +110,8 @@ export class EmployeesService {
     private readonly config: ConfigService,
     private readonly guardianBudget: GuardianBudgetService,
     private readonly integrationEvents: IntegrationEventsService,
+    private readonly profileAudit: ProfileAuditService,
+    private readonly changeRequests: ProfileChangeRequestsService,
   ) {}
 
   async create(
@@ -284,6 +297,85 @@ export class EmployeesService {
     file: Multer.File,
   ): Promise<{ photoUrl: string }> {
     const employee = await this.findOneForUser(currentUser, id);
+    const actor: ActorRef = { userId: currentUser.sub, role: currentUser.role };
+    return this.replacePhoto(employee, file, actor);
+  }
+
+  /** Employee self-service: contact details apply straight away and are logged. */
+  async updateOwnProfile(userId: string, dto: UpdateEmployeeDto): Promise<Employee> {
+    const employee = await this.findByUserId(userId);
+    if (dto.email && dto.email !== employee.email) {
+      const emailOwner = await this.usersService.findByEmail(dto.email);
+      if (emailOwner && emailOwner.id !== employee.userId) {
+        throw new ConflictException(
+          'A user with this email already exists. Please use a different email.',
+        );
+      }
+    }
+    const before = { ...asRecord(employee) };
+    const direct = pickDefined(asRecord(dto), HOLDER_DIRECT_FIELDS.employee);
+    Object.assign(employee, direct);
+    const saved = await this.employeesRepository.save(employee);
+
+    const changes = diffFields(before, asRecord(saved), Object.keys(direct));
+    if (Object.keys(changes).length > 0) {
+      await this.profileAudit.record({
+        entityType: 'employee',
+        entityId: saved.id,
+        actor: { userId, role: UserRole.EMPLOYEE },
+        action: 'updated',
+        changes,
+      });
+    }
+    return saved;
+  }
+
+  /**
+   * Employee asks to change name, father's or husband's name, date of birth, gender,
+   * blood group, CNIC, location or nominee details. An admin approves first.
+   */
+  async requestOwnChanges(userId: string, dto: UpdateEmployeeDto) {
+    const employee = await this.findByUserId(userId);
+    return this.changeRequests.submitFields({
+      entityType: 'employee',
+      entity: asProfileRecord(employee),
+      actor: { userId, role: UserRole.EMPLOYEE },
+      fields: asRecord(dto),
+    });
+  }
+
+  /**
+   * Employee's own photo. Before the card is active it is used straight away; once it is
+   * active the new photo waits for admin approval.
+   */
+  async uploadOwnPhoto(
+    userId: string,
+    file: Multer.File,
+  ): Promise<{ photoUrl: string | null; pendingApproval: boolean }> {
+    const employee = await this.findByUserId(userId);
+    if (employee.card?.status === CardStatus.ACTIVE) {
+      await this.changeRequests.submitPhoto({
+        entityType: 'employee',
+        entity: asProfileRecord(employee),
+        actor: { userId, role: UserRole.EMPLOYEE },
+        file,
+      });
+      return { photoUrl: employee.photoUrl, pendingApproval: true };
+    }
+    const { photoUrl } = await this.replacePhoto(employee, file, {
+      userId,
+      role: UserRole.EMPLOYEE,
+    });
+    return { photoUrl, pendingApproval: false };
+  }
+
+  /** Stores a new photo, removes the old one, and records the change. */
+  private async replacePhoto(
+    employee: Employee,
+    file: Multer.File,
+    actor: ActorRef,
+  ): Promise<{ photoUrl: string }> {
+    const previousPhoto = employee.photoUrl;
     const uploaded = await this.cloudinaryService.uploadBuffer(
       file.buffer,
       'student-smart-card/applicant-photos',
@@ -295,6 +387,18 @@ export class EmployeesService {
     await this.employeesRepository.save(employee);
     if (previousPublicId) {
       await this.cloudinaryService.destroy(previousPublicId);
+    }
+
+    const changes = diffFields({ photoUrl: previousPhoto }, { photoUrl: uploaded.url }, ['photoUrl']);
+    await this.profileAudit.record({
+      entityType: 'employee',
+      entityId: employee.id,
+      actor,
+      action: 'photo_changed',
+      changes,
+    });
+    if (actor.role !== UserRole.EMPLOYEE) {
+      await this.profileAudit.notifyHolderOfChanges(holderOf(employee), changes, actor);
     }
     return { photoUrl: uploaded.url };
   }
@@ -420,6 +524,8 @@ export class EmployeesService {
     }
     const originalVariant = employee.productVariant;
     const originalGuardianCnic = employee.guardianCnic;
+    // Shallow copy taken before any change, so the audit can show before and after values.
+    const before = { ...asRecord(employee) };
     Object.assign(employee, dto);
     const variantChanged = employee.productVariant !== originalVariant;
     const guardianChanged = employee.guardianCnic !== originalGuardianCnic;
@@ -442,6 +548,20 @@ export class EmployeesService {
         : await this.employeesRepository.save(employee);
     if (!hadEmail && saved.email && !saved.userId) {
       await this.sendSetupEmail(saved);
+    }
+
+    // A company or admin changed these details: record it and tell the employee.
+    const changes = diffFields(before, asRecord(saved), Object.keys(dto));
+    if (Object.keys(changes).length > 0) {
+      const actor: ActorRef = { userId: currentUser.sub, role: currentUser.role };
+      await this.profileAudit.record({
+        entityType: 'employee',
+        entityId: saved.id,
+        actor,
+        action: 'updated',
+        changes,
+      });
+      await this.profileAudit.notifyHolderOfChanges(holderOf(saved), changes, actor);
     }
     return saved;
   }

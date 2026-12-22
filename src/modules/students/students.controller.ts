@@ -26,6 +26,7 @@ import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { StudentsService } from './students.service';
 import { CreateStudentDto } from './dto/create-student.dto';
 import { UpdateStudentDto } from './dto/update-student.dto';
+import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
 import { PromoteStudentsDto } from './dto/promote-students.dto';
 import { UpdateOwnStudentProfileDto } from './dto/update-own-student-profile.dto';
 import {
@@ -170,6 +171,45 @@ export class StudentsController {
     return this.studentsService.updateOwnProfile(userId, dto);
   }
 
+  /** Student's own photo. Waits for admin approval once the card is active. */
+  @Post('me/photo')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      storage: memoryStorage(),
+      limits: { fileSize: 8 * 1024 * 1024 },
+      fileFilter: (_req, file, cb) => {
+        const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+        if (!allowed.includes(file.mimetype)) {
+          cb(
+            new BadRequestException('Only JPG, PNG, and WEBP images are allowed'),
+            false,
+          );
+          return;
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  uploadMyPhoto(
+    @CurrentUser('sub') userId: string,
+    @UploadedFile() file: Multer.File,
+  ) {
+    if (!file) {
+      throw new BadRequestException('No photo file was provided');
+    }
+    return this.studentsService.uploadOwnPhoto(userId, file);
+  }
+
+  /** Student asks to change identity details. An admin approves. */
+  @Post('me/change-requests')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: UpdateStudentDto) {
+    return this.studentsService.requestOwnChanges(userId, dto);
+  }
+
   @Post(':id/photo')
   @UseGuards(RolesGuard)
   @Roles(UserRole.SCHOOL, UserRole.ADMIN)
@@ -210,6 +250,17 @@ export class StudentsController {
     @Body() dto: UpdateStudentDto,
   ) {
     return this.studentsService.update(user, id, dto);
+  }
+
+  @Patch(':id/card')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN)
+  updateCard(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() dto: UpdateCardAdminDto,
+  ) {
+    return this.studentsService.updateCardAsAdmin(user, id, dto);
   }
 
   @Delete(':id')

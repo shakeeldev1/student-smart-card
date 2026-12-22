@@ -21,6 +21,20 @@ import { UpdateOwnStudentProfileDto } from './dto/update-own-student-profile.dto
 import { InstitutionsService } from '../institutions/institutions.service';
 import { UsersService } from '../users/users.service';
 import { CardsService } from '../cards/cards.service';
+import { Card } from '../cards/entities/card.entity';
+import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
+import { CardStatus } from '../cards/enums/card-status.enum';
+import { ProfileAuditService, holderOf, type ActorRef } from '../profile-changes/profile-audit.service';
+import {
+  ProfileChangeRequestsService,
+  asProfileRecord,
+} from '../profile-changes/profile-change-requests.service';
+import {
+  HOLDER_DIRECT_FIELDS,
+  asRecord,
+  diffFields,
+  pickDefined,
+} from '../profile-changes/profile-changes.policy';
 import { ClassesService } from '../classes/classes.service';
 import { SectionsService } from '../classes/sections.service';
 import {
@@ -72,6 +86,8 @@ export class StudentsService {
     private readonly config: ConfigService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly guardianBudget: GuardianBudgetService,
+    private readonly profileAudit: ProfileAuditService,
+    private readonly changeRequests: ProfileChangeRequestsService,
   ) {}
 
   async create(
@@ -376,23 +392,30 @@ export class StudentsService {
     file: Multer.File,
   ): Promise<{ photoUrl: string }> {
     const student = await this.findOneForUser(currentUser, id);
+    const actor: ActorRef = { userId: currentUser.sub, role: currentUser.role };
+    return this.replacePhoto(student, file, actor);
+  }
 
-    const uploaded = await this.cloudinaryService.uploadBuffer(
-      file.buffer,
-      'student-smart-card/applicant-photos',
-      file.originalname,
-    );
-
-    const previousPublicId = student.photoPublicId;
-    student.photoUrl = uploaded.url;
-    student.photoPublicId = uploaded.publicId;
-    await this.studentsRepository.save(student);
-
-    if (previousPublicId) {
-      await this.cloudinaryService.destroy(previousPublicId);
+  /** Admin only: correct the student's smart card. The change is logged and the student emailed. */
+  async updateCardAsAdmin(
+    actor: JwtPayload,
+    id: string,
+    dto: UpdateCardAdminDto,
+  ): Promise<Card> {
+    const student = await this.findByIdOrThrow(id);
+    const { card, changes } = await this.cardsService.updateStudentCardAsAdmin(id, dto);
+    if (Object.keys(changes).length > 0) {
+      const who: ActorRef = { userId: actor.sub, role: actor.role };
+      await this.profileAudit.record({
+        entityType: 'student',
+        entityId: id,
+        actor: who,
+        action: 'card_changed',
+        changes,
+      });
+      await this.profileAudit.notifyHolderOfChanges(holderOf(student), changes, who);
     }
-
-    return { photoUrl: uploaded.url };
+    return card;
   }
 
   async findOneForUser(currentUser: JwtPayload, id: string): Promise<Student> {
@@ -485,6 +508,8 @@ export class StudentsService {
     }
     const originalVariant = student.productVariant;
     const originalGuardianCnic = student.guardianCnic;
+    // Shallow copy taken before any change, so the audit can show before and after values.
+    const before = { ...asRecord(student) };
 
     if (dto.classId !== undefined || dto.sectionId !== undefined) {
       if (currentUser.role !== UserRole.SCHOOL) {
@@ -598,16 +623,125 @@ export class StudentsService {
     if (!hadEmail && saved.email && !saved.userId) {
       await this.sendSetupEmail(saved);
     }
+
+    // A school or admin changed these details: record it and tell the student.
+    const auditKeys = [...Object.keys(dto).filter((key) => key !== 'classId'), 'className'];
+    const changes = diffFields(before, asRecord(saved), auditKeys);
+    if (Object.keys(changes).length > 0) {
+      const actor = { userId: currentUser.sub, role: currentUser.role };
+      await this.profileAudit.record({
+        entityType: 'student',
+        entityId: saved.id,
+        actor,
+        action: 'updated',
+        changes,
+      });
+      await this.profileAudit.notifyHolderOfChanges(holderOf(saved), changes, actor);
+    }
     return saved;
   }
 
+  /** Student self-service: contact and guardian contact details apply straight away and are logged. */
   async updateOwnProfile(
     userId: string,
     dto: UpdateOwnStudentProfileDto,
   ): Promise<Student> {
     const student = await this.findByUserId(userId);
-    Object.assign(student, dto);
-    return this.studentsRepository.save(student);
+    const before = { ...asRecord(student) };
+    const direct = pickDefined(asRecord(dto), HOLDER_DIRECT_FIELDS.student);
+    Object.assign(student, direct);
+    const saved = await this.studentsRepository.save(student);
+
+    const changes = diffFields(before, asRecord(saved), Object.keys(direct));
+    if (Object.keys(changes).length > 0) {
+      await this.profileAudit.record({
+        entityType: 'student',
+        entityId: saved.id,
+        actor: { userId, role: UserRole.STUDENT },
+        action: 'updated',
+        changes,
+      });
+    }
+    return saved;
+  }
+
+  /**
+   * Student self-service: ask to change name, father's name, date of birth, gender or B-form
+   * number. An admin approves before anything changes on the record.
+   */
+  async requestOwnChanges(userId: string, dto: UpdateStudentDto) {
+    const student = await this.findByUserId(userId);
+    return this.changeRequests.submitFields({
+      entityType: 'student',
+      entity: asProfileRecord(student),
+      actor: { userId, role: UserRole.STUDENT },
+      fields: asRecord(dto),
+    });
+  }
+
+  /**
+   * Student self-service photo. Before the card is active the photo is used straight away;
+   * once it is active the new photo waits for admin approval.
+   */
+  async uploadOwnPhoto(
+    userId: string,
+    file: Multer.File,
+  ): Promise<{ photoUrl: string | null; pendingApproval: boolean }> {
+    const student = await this.studentsRepository.findOne({
+      where: { userId },
+      relations: { card: true },
+    });
+    if (!student) {
+      throw new NotFoundException('No student record linked to this account');
+    }
+    const actor: ActorRef = { userId, role: UserRole.STUDENT };
+    if (student.card?.status === CardStatus.ACTIVE) {
+      await this.changeRequests.submitPhoto({
+        entityType: 'student',
+        entity: asProfileRecord(student),
+        actor: { userId, role: UserRole.STUDENT },
+        file,
+      });
+      return { photoUrl: student.photoUrl, pendingApproval: true };
+    }
+    const { photoUrl } = await this.replacePhoto(student, file, actor);
+    return { photoUrl, pendingApproval: false };
+  }
+
+  /** Stores a new photo for the student, removes the old one, and records the change. */
+  private async replacePhoto(
+    student: Student,
+    file: Multer.File,
+    actor: ActorRef,
+  ): Promise<{ photoUrl: string }> {
+    const previousPhoto = student.photoUrl;
+    const uploaded = await this.cloudinaryService.uploadBuffer(
+      file.buffer,
+      'student-smart-card/applicant-photos',
+      file.originalname,
+    );
+
+    const previousPublicId = student.photoPublicId;
+    student.photoUrl = uploaded.url;
+    student.photoPublicId = uploaded.publicId;
+    await this.studentsRepository.save(student);
+
+    if (previousPublicId) {
+      await this.cloudinaryService.destroy(previousPublicId);
+    }
+
+    const changes = diffFields({ photoUrl: previousPhoto }, { photoUrl: uploaded.url }, ['photoUrl']);
+    await this.profileAudit.record({
+      entityType: 'student',
+      entityId: student.id,
+      actor,
+      action: 'photo_changed',
+      changes,
+    });
+    if (actor.role !== UserRole.STUDENT) {
+      await this.profileAudit.notifyHolderOfChanges(holderOf(student), changes, actor);
+    }
+    return { photoUrl: uploaded.url };
   }
 
   async remove(currentUser: JwtPayload, id: string): Promise<void> {

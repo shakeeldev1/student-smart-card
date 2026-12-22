@@ -1,9 +1,12 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { UpdateCardAdminDto } from './dto/update-card-admin.dto';
+import type { ChangeSet } from '../profile-changes/profile-changes.policy';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
@@ -42,6 +45,14 @@ export interface CardLookupResult {
   issuedAt: Date;
   expiresAt: Date | null;
 }
+
+/** The fields an admin can change, shared by student and individual cards. */
+type CardLike = {
+  id: string;
+  cardNumber: string;
+  status: CardStatus;
+  expiresAt: Date | null;
+};
 
 @Injectable()
 export class CardsService {
@@ -144,6 +155,99 @@ export class CardsService {
         expiresAt: card.expiresAt,
       });
     }
+  }
+
+  /** Admin correction of a student's card (number, status, expiry). */
+  async updateStudentCardAsAdmin(
+    studentId: string,
+    dto: UpdateCardAdminDto,
+  ): Promise<{ card: Card; changes: ChangeSet }> {
+    const card = await this.cardsRepository.findOne({ where: { studentId } });
+    if (!card) {
+      throw new NotFoundException('This student does not have a card yet');
+    }
+    const previousStatus = card.status;
+    const changes = await this.applyAdminCardChanges(card, dto);
+    if (Object.keys(changes).length === 0) {
+      return { card, changes };
+    }
+    const saved = await this.cardsRepository.save(card);
+    await this.notifyAdminCardChange('student', previousStatus, saved);
+    return { card: saved, changes };
+  }
+
+  /** Admin correction of an individual's card (number, status, expiry). */
+  async updateIndividualCardAsAdmin(
+    individualId: string,
+    dto: UpdateCardAdminDto,
+  ): Promise<{ card: IndividualCard; changes: ChangeSet }> {
+    const card = await this.individualCardsRepository.findOne({
+      where: { individualId },
+    });
+    if (!card) {
+      throw new NotFoundException('This individual does not have a card yet');
+    }
+    const previousStatus = card.status;
+    const changes = await this.applyAdminCardChanges(card, dto);
+    if (Object.keys(changes).length === 0) {
+      return { card, changes };
+    }
+    const saved = await this.individualCardsRepository.save(card);
+    await this.notifyAdminCardChange('individual', previousStatus, saved);
+    return { card: saved, changes };
+  }
+
+  /**
+   * Applies the fields the admin sent to the card in memory and returns what changed,
+   * as before and after values. A new card number must not already belong to another
+   * card in any of the three card tables.
+   */
+  private async applyAdminCardChanges(
+    card: CardLike,
+    dto: UpdateCardAdminDto,
+  ): Promise<ChangeSet> {
+    const changes: ChangeSet = {};
+
+    if (dto.cardNumber !== undefined && dto.cardNumber !== card.cardNumber) {
+      const taken = await this.findAnyCardByNumber(dto.cardNumber);
+      if (taken && taken.card.id !== card.id) {
+        throw new ConflictException(
+          `Card number ${dto.cardNumber} is already in use`,
+        );
+      }
+      changes.cardNumber = { from: card.cardNumber, to: dto.cardNumber };
+      card.cardNumber = dto.cardNumber;
+    }
+
+    if (dto.status !== undefined && dto.status !== card.status) {
+      changes.status = { from: card.status, to: dto.status };
+      card.status = dto.status;
+    }
+
+    if (dto.expiresAt !== undefined) {
+      const nextExpiry = dto.expiresAt ? new Date(dto.expiresAt) : null;
+      const currentTime = card.expiresAt ? card.expiresAt.getTime() : null;
+      if ((nextExpiry?.getTime() ?? null) !== currentTime) {
+        changes.expiresAt = { from: card.expiresAt, to: nextExpiry };
+        card.expiresAt = nextExpiry;
+      }
+    }
+
+    return changes;
+  }
+
+  private async notifyAdminCardChange(
+    holderType: 'student' | 'individual',
+    previousStatus: CardStatus,
+    card: CardLike,
+  ): Promise<void> {
+    await this.integrationEvents.notifyStatusChange({
+      holderType,
+      cardNumber: card.cardNumber,
+      previousStatus,
+      status: card.status,
+      expiresAt: card.expiresAt,
+    });
   }
 
   async sendVerificationEmail(

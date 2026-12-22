@@ -18,6 +18,22 @@ import { LINKABLE_FRANCHISE_LEVELS } from '../area/utils/linkable-franchise';
 import { User } from '../users/entities/user.entity';
 import { CreateIndividualApplicationDto } from './dto/create-individual-application.dto';
 import { UpdateIndividualApplicationDto } from './dto/update-individual-application.dto';
+import { AdminUpdateIndividualDto } from './dto/admin-update-individual.dto';
+import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
+import { UserRole } from '../users/enums/user-role.enum';
+import { ActorRef, ProfileAuditService, holderOf } from '../profile-changes/profile-audit.service';
+import {
+  ProfileChangeRequestsService,
+  asProfileRecord,
+} from '../profile-changes/profile-change-requests.service';
+import {
+  HOLDER_DIRECT_FIELDS,
+  asRecord,
+  blockedChanges,
+  diffFields,
+  fieldLabel,
+  pickDefined,
+} from '../profile-changes/profile-changes.policy';
 import { ApplicationStatus } from '../students/enums/application-status.enum';
 import { CardStatus } from '../cards/enums/card-status.enum';
 import { ConfigService } from '@nestjs/config';
@@ -80,6 +96,8 @@ export class IndividualsService {
     private readonly commissionService: CommissionService,
     private readonly guardianBudget: GuardianBudgetService,
     private readonly integrationEvents: IntegrationEventsService,
+    private readonly profileAudit: ProfileAuditService,
+    private readonly changeRequests: ProfileChangeRequestsService,
   ) {}
 
   async create(
@@ -201,12 +219,52 @@ export class IndividualsService {
     );
   }
 
+  /**
+   * Holder's own photo. Before the card is active it is used straight away; once it is
+   * active the new photo waits for admin approval.
+   */
   async uploadMyPhoto(
     userId: string,
     file: Multer.File,
-  ): Promise<{ photoUrl: string }> {
-    const individual = await this.findMine(userId);
+  ): Promise<{ photoUrl: string | null; pendingApproval: boolean }> {
+    const individual = await this.individualsRepository.findOne({
+      where: { userId },
+      relations: { card: true },
+    });
+    if (!individual) {
+      throw new NotFoundException('No application found for this account');
+    }
+    const actor: ActorRef = { userId, role: UserRole.INDIVIDUAL };
+    if (individual.card?.status === CardStatus.ACTIVE) {
+      await this.changeRequests.submitPhoto({
+        entityType: 'individual',
+        entity: asProfileRecord(individual),
+        actor: { userId, role: UserRole.INDIVIDUAL },
+        file,
+      });
+      return { photoUrl: individual.photoUrl, pendingApproval: true };
+    }
+    const { photoUrl } = await this.replacePhoto(individual, file, actor);
+    return { photoUrl, pendingApproval: false };
+  }
 
+  /** Admin only: replace an individual's photo (e.g. for the card). */
+  async uploadPhotoAdmin(
+    actor: ActorRef,
+    id: string,
+    file: Multer.File,
+  ): Promise<{ photoUrl: string }> {
+    const individual = await this.findByIdOrThrow(id);
+    return this.replacePhoto(individual, file, actor);
+  }
+
+  /** Stores a new photo, removes the old one, and records the change. */
+  private async replacePhoto(
+    individual: Individual,
+    file: Multer.File,
+    actor: ActorRef,
+  ): Promise<{ photoUrl: string }> {
+    const previousPhoto = individual.photoUrl;
     const uploaded = await this.cloudinaryService.uploadBuffer(
       file.buffer,
       'student-smart-card/applicant-photos',
@@ -222,6 +280,17 @@ export class IndividualsService {
       await this.cloudinaryService.destroy(previousPublicId);
     }
 
+    const changes = diffFields({ photoUrl: previousPhoto }, { photoUrl: uploaded.url }, ['photoUrl']);
+    await this.profileAudit.record({
+      entityType: 'individual',
+      entityId: individual.id,
+      actor,
+      action: 'photo_changed',
+      changes,
+    });
+    if (actor.role !== UserRole.INDIVIDUAL) {
+      await this.profileAudit.notifyHolderOfChanges(holderOf(individual), changes, actor);
+    }
     return { photoUrl: uploaded.url };
   }
 
@@ -377,7 +446,7 @@ export class IndividualsService {
       individual.status !== ApplicationStatus.PENDING &&
       individual.status !== ApplicationStatus.CHANGES_REQUESTED
     ) {
-      throw new BadRequestException('This application can no longer be edited');
+      return this.updateApprovedContactDetails(individual, dto, userId);
     }
     if (individual.planOptIn === false && dto.productVariant != null) {
       throw new BadRequestException(
@@ -414,6 +483,111 @@ export class IndividualsService {
       );
     }
     return this.individualsRepository.save(individual);
+  }
+
+  /**
+   * Admin only: correct personal, contact, location or nominee details. Only the
+   * fields sent are changed. Plan and guardian fields are not accepted here.
+   */
+  async updateAdmin(
+    actor: ActorRef,
+    id: string,
+    dto: AdminUpdateIndividualDto,
+  ): Promise<Individual> {
+    const individual = await this.findByIdOrThrow(id);
+    const before = { ...asRecord(individual) };
+    const keys = Object.keys(dto);
+    Object.assign(individual, pickDefined(asRecord(dto), keys));
+    const saved = await this.individualsRepository.save(individual);
+
+    const changes = diffFields(before, asRecord(saved), keys);
+    if (Object.keys(changes).length > 0) {
+      await this.profileAudit.record({
+        entityType: 'individual',
+        entityId: saved.id,
+        actor,
+        action: 'updated',
+        changes,
+      });
+      await this.profileAudit.notifyHolderOfChanges(holderOf(saved), changes, actor);
+    }
+    return saved;
+  }
+
+  /** Admin only: correct the individual's smart card. The change is logged and the holder emailed. */
+  async updateCardAsAdmin(
+    actor: ActorRef,
+    id: string,
+    dto: UpdateCardAdminDto,
+  ): Promise<IndividualCard> {
+    const individual = await this.findByIdOrThrow(id);
+    const { card, changes } = await this.cardsService.updateIndividualCardAsAdmin(id, dto);
+    if (Object.keys(changes).length > 0) {
+      await this.profileAudit.record({
+        entityType: 'individual',
+        entityId: id,
+        actor,
+        action: 'card_changed',
+        changes,
+      });
+      await this.profileAudit.notifyHolderOfChanges(holderOf(individual), changes, actor);
+    }
+    return card;
+  }
+
+  /**
+   * Holder with an approved application: contact details apply straight away and are
+   * logged. Any other change is refused here and must go through a change request.
+   */
+  private async updateApprovedContactDetails(
+    individual: Individual,
+    dto: UpdateIndividualApplicationDto,
+    userId: string,
+  ): Promise<Individual> {
+    const blocked = blockedChanges(
+      asRecord(individual),
+      asRecord(dto),
+      HOLDER_DIRECT_FIELDS.individual,
+    );
+    if (blocked.length > 0) {
+      throw new BadRequestException(
+        `These details need an admin-approved change request: ${blocked.map(fieldLabel).join(', ')}`,
+      );
+    }
+    const before = { ...asRecord(individual) };
+    Object.assign(individual, pickDefined(asRecord(dto), HOLDER_DIRECT_FIELDS.individual));
+    const saved = await this.individualsRepository.save(individual);
+
+    const changes = diffFields(before, asRecord(saved), HOLDER_DIRECT_FIELDS.individual);
+    if (Object.keys(changes).length > 0) {
+      await this.profileAudit.record({
+        entityType: 'individual',
+        entityId: saved.id,
+        actor: { userId, role: UserRole.INDIVIDUAL },
+        action: 'updated',
+        changes,
+      });
+    }
+    return saved;
+  }
+
+  /**
+   * Holder asks to change name, father's name, date of birth, gender, blood group,
+   * location or nominee details. An admin approves before anything changes.
+   */
+  async requestMyChanges(userId: string, dto: AdminUpdateIndividualDto) {
+    const individual = await this.individualsRepository.findOne({
+      where: { userId },
+    });
+    if (!individual) {
+      throw new NotFoundException('No application found for this account');
+    }
+    return this.changeRequests.submitFields({
+      entityType: 'individual',
+      entity: asProfileRecord(individual),
+      actor: { userId, role: UserRole.INDIVIDUAL },
+      fields: asRecord(dto),
+    });
   }
 
   async findAllAdmin(

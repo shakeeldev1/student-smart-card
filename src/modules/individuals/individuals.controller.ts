@@ -23,6 +23,9 @@ import { UserRole } from '../users/enums/user-role.enum';
 import { IndividualsService } from './individuals.service';
 import { CreateIndividualApplicationDto } from './dto/create-individual-application.dto';
 import { UpdateIndividualApplicationDto } from './dto/update-individual-application.dto';
+import { AdminUpdateIndividualDto } from './dto/admin-update-individual.dto';
+import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
+import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import {
   RejectIndividualApplicationDto,
   RequestChangesIndividualApplicationDto,
@@ -158,6 +161,66 @@ export class IndividualsController {
   @Roles(UserRole.ADMIN)
   assignFranchise(@Param('id') id: string, @Body() dto: AssignFranchiseDto) {
     return this.individualsService.assignFranchise(id, dto.franchiseId);
+  }
+
+  /** Admin only: correct personal, contact, location or nominee details. */
+  @Patch(':id')
+  @Roles(UserRole.ADMIN)
+  updateAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateIndividualDto,
+  ) {
+    return this.individualsService.updateAdmin({ userId: user.sub, role: user.role }, id, dto);
+  }
+
+  /** Holder asks to change identity, location or nominee details. An admin approves. */
+  @Post('me/change-requests')
+  @Roles(UserRole.INDIVIDUAL)
+  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: AdminUpdateIndividualDto) {
+    return this.individualsService.requestMyChanges(userId, dto);
+  }
+
+  /** Admin only: replace an individual's photo. */
+  @Post(':id/photo')
+  @Roles(UserRole.ADMIN)
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      storage: memoryStorage(),
+      limits: { fileSize: 8 * 1024 * 1024 },
+      fileFilter: (_req, file, cb) => {
+        const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+        if (!allowed.includes(file.mimetype)) {
+          cb(
+            new BadRequestException('Only JPG, PNG, and WEBP images are allowed'),
+            false,
+          );
+          return;
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  uploadPhotoAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @UploadedFile() file: Multer.File,
+  ) {
+    if (!file) {
+      throw new BadRequestException('No photo file was provided');
+    }
+    return this.individualsService.uploadPhotoAdmin({ userId: user.sub, role: user.role }, id, file);
+  }
+
+  /** Admin only: correct the individual's smart card. */
+  @Patch(':id/card')
+  @Roles(UserRole.ADMIN)
+  updateCardAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() dto: UpdateCardAdminDto,
+  ) {
+    return this.individualsService.updateCardAsAdmin({ userId: user.sub, role: user.role }, id, dto);
   }
 
   @Patch(':id/approve')

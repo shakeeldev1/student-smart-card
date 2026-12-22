@@ -10,6 +10,7 @@ import { EmployeesService } from './employees.service';
 import { CompaniesController } from './companies.controller';
 import { EmployeesController } from './employees.controller';
 import { CardsModule } from '../cards/cards.module';
+import { ProfileChangesModule } from '../profile-changes/profile-changes.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { UsersModule } from '../users/users.module';
@@ -20,6 +21,7 @@ import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module'
   imports: [
     TypeOrmModule.forFeature([Company, Employee, EmployeeCard, Payment, AreaManager]),
     CardsModule,
+    ProfileChangesModule,
     GuardianBudgetModule,
     PaymentsModule,
     CloudinaryModule,

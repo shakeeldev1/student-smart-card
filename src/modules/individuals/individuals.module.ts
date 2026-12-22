@@ -8,6 +8,7 @@ import { IndividualsService } from './individuals.service';
 import { IndividualsController } from './individuals.controller';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { CardsModule } from '../cards/cards.module';
+import { ProfileChangesModule } from '../profile-changes/profile-changes.module';
 import { CommissionModule } from '../commission/commission.module';
 import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module';
 
@@ -21,6 +22,7 @@ import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module'
     ]),
     CloudinaryModule,
     CardsModule,
+    ProfileChangesModule,
     GuardianBudgetModule,
     CommissionModule,
   ],
