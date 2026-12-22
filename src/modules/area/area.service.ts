@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { Brackets, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
+import { ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { Inject } from '@nestjs/common';
@@ -26,6 +26,7 @@ import { InstitutionApprovalStatus } from '../institutions/enums/institution-app
 import { Student } from '../students/entities/student.entity';
 import { Individual } from '../individuals/entities/individual.entity';
 import { Company } from '../corporate/entities/company.entity';
+import { Employee } from '../corporate/entities/employee.entity';
 import { Referral } from '../referrals/entities/referral.entity';
 import { ApplicationStatus } from '../students/enums/application-status.enum';
 import { Gender } from '../students/enums/gender.enum';
@@ -153,42 +154,139 @@ export class AreaService {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Commission ownership. A franchise sees the schools, companies, students and
+  // individuals that earn it commission, following commission.service:
+  //  - an individual: their franchise code, or the referral chain rooted at the franchise;
+  //  - a school or company: linked to the franchise (district or country level only), or,
+  //    for a district manager, located in its district and not admin-linked elsewhere;
+  //  - a student or employee: their school or company is admin-linked to the franchise, or,
+  //    for a district manager, they live in its district and their school is not admin-linked elsewhere;
+  //  - province, region and tehsil managers earn nothing from schools, companies or students.
+  // ---------------------------------------------------------------------------
+
+  /** Geo clauses of the scope, AND-joined, with their parameters. */
+  private geoCondition(alias: string, scope: AreaScope): { sql: string; params: Record<string, string> } {
+    const clauses = this.scopeClauses(alias, scope);
+    const params: Record<string, string> = {};
+    for (const [, p] of clauses) Object.assign(params, p);
+    return { sql: clauses.map(([sql]) => sql).join(' AND ') || '1 = 1', params };
+  }
+
   /**
-   * Area scope OR schools linked to the franchise by an admin or signup code. Applies to schools
-   * (alias = institution) and to students (their school is linked). Without a manager id it is the plain scope.
+   * "A member of this school (or company) lives in the scope": a student of the school, or an employee of
+   * the company, matched on the fixed geo columns. Each such member pays the district matching their own
+   * location, so this decides which unlinked schools and companies the district earns from.
    */
-  private applyScopeOrLinked<T extends ObjectLiteral>(
-    qb: SelectQueryBuilder<T>,
-    alias: string,
+  private memberInScopeCondition(
+    kind: 'institution' | 'company',
+    scope: AreaScope,
+  ): { sql: string; params: Record<string, string> } {
+    const member = kind === 'institution' ? 'student' : 'employee';
+    const geo = this.geoCondition(member, scope);
+    const memberQb =
+      kind === 'institution'
+        ? this.studentsRepository.manager
+            .createQueryBuilder()
+            .select('1')
+            .from(Student, member)
+            .where(`${member}.institutionId = ${kind}.id`)
+        : this.companiesRepository.manager
+            .createQueryBuilder()
+            .select('1')
+            .from(Employee, member)
+            .where(`${member}.companyId = ${kind}.id`);
+    memberQb.andWhere(geo.sql, geo.params);
+    return { sql: memberQb.getQuery(), params: geo.params };
+  }
+
+  /**
+   * Schools or companies whose commission comes to this franchise. An admin-decided link pays the linked
+   * district or country franchise. An unlinked school or company pays each member's own district, so for a
+   * district manager it is owned when one of its members lives in that district.
+   */
+  private ownedInstitutionCondition(
+    kind: 'institution' | 'company',
     scope: AreaScope,
     managerId: string | null,
+  ): { sql: string; params: Record<string, string> } | null {
+    if (!managerId) return null;
+    const decided = `COALESCE(${kind}.franchiseDecidedByAdmin, false)`;
+    if (scope.level === AreaLevel.COUNTRY) {
+      return {
+        sql: `(${kind}.franchiseId = :ownerId AND ${decided} = true)`,
+        params: { ownerId: managerId },
+      };
+    }
+    if (scope.level === AreaLevel.DISTRICT) {
+      const member = this.memberInScopeCondition(kind, scope);
+      return {
+        sql: `((${kind}.franchiseId = :ownerId AND ${decided} = true) OR (${decided} = false AND EXISTS (${member.sql})))`,
+        params: { ownerId: managerId, ...member.params },
+      };
+    }
+    return null;
+  }
+
+  /** Students (alias `student`) whose commission comes to this franchise, judged through their school (`inst`). */
+  private ownedStudentCondition(
+    scope: AreaScope,
+    managerId: string | null,
+    inst: string,
+  ): { sql: string; params: Record<string, string> } | null {
+    if (!managerId) return null;
+    const decided = `COALESCE(${inst}.franchiseDecidedByAdmin, false)`;
+    if (scope.level === AreaLevel.DISTRICT) {
+      const geo = this.geoCondition('student', scope);
+      return {
+        sql: `((${inst}.franchiseId = :ownerId AND ${decided} = true) OR (${geo.sql} AND ${decided} = false))`,
+        params: { ownerId: managerId, ...geo.params },
+      };
+    }
+    if (scope.level === AreaLevel.COUNTRY) {
+      return {
+        sql: `(${inst}.franchiseId = :ownerId AND ${decided} = true)`,
+        params: { ownerId: managerId },
+      };
+    }
+    return null;
+  }
+
+  /** Individuals who earn this franchise: their franchise code, or a referral chain rooted at it. */
+  private ownedIndividualCondition(
+    managerId: string | null,
+  ): { sql: string; params: Record<string, string> } | null {
+    if (!managerId) return null;
+    return {
+      sql: '(individual.franchiseId = :ownerId OR individual.rootFranchiseId = :ownerId)',
+      params: { ownerId: managerId },
+    };
+  }
+
+  /** Applies an ownership condition. Null means the franchise owns nothing here, so no row matches. */
+  private applyOwned<T extends ObjectLiteral>(
+    qb: SelectQueryBuilder<T>,
+    condition: { sql: string; params: Record<string, string> } | null,
   ): void {
-    if (!managerId) {
-      this.applyScope(qb, alias, scope);
+    if (!condition) {
+      qb.andWhere('1 = 0');
       return;
     }
-    const clauses = this.scopeClauses(alias, scope);
-    if (clauses.length === 0) return; // the scope already covers everything
-    qb.setParameter('linkedFranchiseId', managerId);
-    const linked =
-      alias === 'institution'
-        ? `${alias}.franchiseId = :linkedFranchiseId`
-        : `${alias}.institutionId IN ${qb
-            .subQuery()
-            .select('linked.id')
-            .from(Institution, 'linked')
-            .where('linked.franchiseId = :linkedFranchiseId')
-            .getQuery()}`;
-    qb.andWhere(
-      new Brackets((b) => {
-        clauses.forEach(([sql, params], i) => {
-          if (i === 0) b.where(sql, params);
-          else b.andWhere(sql, params);
-        });
-        b.orWhere(linked);
-      }),
-    );
+    qb.andWhere(condition.sql, condition.params);
   }
+
+  /** Applies the student ownership rule, joining the student's school as `instAlias` unless already joined. */
+  private applyOwnedStudents<T extends ObjectLiteral>(
+    qb: SelectQueryBuilder<T>,
+    scope: AreaScope,
+    managerId: string | null,
+    instAlias = 'inst',
+  ): void {
+    const joined = qb.expressionMap.joinAttributes.some((j) => j.alias.name === instAlias);
+    if (!joined) qb.leftJoin('student.institution', instAlias);
+    this.applyOwned(qb, this.ownedStudentCondition(scope, managerId, instAlias));
+  }
+
 
   /**
    * Applies a drill-down filter, but only for tiers strictly below the
@@ -214,50 +312,42 @@ export class AreaService {
   }
 
   /**
-   * Area scope OR a franchise link. Unlike applyScopeOrLinked this takes the linking condition as given,
-   * so companies (linked by companies.franchiseId) and individuals (franchiseId or rootFranchiseId) can
-   * both use it. With no link, it is the plain scope.
+   * Plain geographic counts for the area, for information only. These are not commission figures: they
+   * include every school, company, student and individual in the area, whoever they pay.
    */
-  private applyAreaOrLinked<T extends ObjectLiteral>(
-    qb: SelectQueryBuilder<T>,
-    alias: string,
-    scope: AreaScope,
-    linked: { sql: string; params: Record<string, string> } | null,
-  ): void {
-    if (!linked) {
+  private async getAreaOverview(scope: AreaScope) {
+    const geoCount = <T extends ObjectLiteral>(qb: SelectQueryBuilder<T>, alias: string) => {
       this.applyScope(qb, alias, scope);
-      return;
-    }
-    const clauses = this.scopeClauses(alias, scope);
-    if (clauses.length === 0) return; // the scope already covers everything
-    qb.setParameters(linked.params);
-    qb.andWhere(
-      new Brackets((b) => {
-        clauses.forEach(([sql, params], i) => {
-          if (i === 0) b.where(sql, params);
-          else b.andWhere(sql, params);
-        });
-        b.orWhere(linked.sql);
-      }),
-    );
+      return qb.getCount();
+    };
+    const [schools, students, companies, individuals] = await Promise.all([
+      geoCount(
+        this.institutionsRepository
+          .createQueryBuilder('institution')
+          .where('institution.approvalStatus = :approved', {
+            approved: InstitutionApprovalStatus.APPROVED,
+          }),
+        'institution',
+      ),
+      geoCount(this.studentsRepository.createQueryBuilder('student'), 'student'),
+      geoCount(
+        this.companiesRepository
+          .createQueryBuilder('company')
+          .where('company.approvalStatus = :approved', {
+            approved: InstitutionApprovalStatus.APPROVED,
+          }),
+        'company',
+      ),
+      geoCount(this.individualsRepository.createQueryBuilder('individual'), 'individual'),
+    ]);
+    return { areaOverview: { schools, students, companies, individuals } };
   }
 
   /**
-   * Companies, individuals and franchise earnings for the dashboard. Companies and individuals include
-   * everyone in the area plus everyone linked to this franchise, matching the schools rule.
-   * Aggregates only, never personal details.
+   * Companies, individuals and franchise earnings for the dashboard. Companies and individuals are the
+   * ones that earn this franchise commission (see the ownership rules above). Aggregates only.
    */
   private async getBroaderAnalytics(scope: AreaScope, managerId: string | null) {
-    const companyLink = managerId
-      ? { sql: 'company.franchiseId = :linkedFranchiseId', params: { linkedFranchiseId: managerId } }
-      : null;
-    const individualLink = managerId
-      ? {
-          sql: '(individual.franchiseId = :linkedFranchiseId OR individual.rootFranchiseId = :linkedFranchiseId)',
-          params: { linkedFranchiseId: managerId },
-        }
-      : null;
-
     // Companies: approved only, same rule as the Companies page.
     const companyQb = () => {
       const qb = this.companiesRepository
@@ -265,13 +355,13 @@ export class AreaService {
         .where('company.approvalStatus = :approved', {
           approved: InstitutionApprovalStatus.APPROVED,
         });
-      this.applyAreaOrLinked(qb, 'company', scope, companyLink);
+      this.applyOwned(qb, this.ownedInstitutionCondition('company', scope, managerId));
       return qb;
     };
 
     const individualQb = () => {
       const qb = this.individualsRepository.createQueryBuilder('individual');
-      this.applyAreaOrLinked(qb, 'individual', scope, individualLink);
+      this.applyOwned(qb, this.ownedIndividualCondition(managerId));
       return qb;
     };
 
@@ -392,24 +482,24 @@ export class AreaService {
       .where('institution.approvalStatus = :approved', {
         approved: InstitutionApprovalStatus.APPROVED,
       });
-    this.applyScopeOrLinked(schoolsQb, 'institution', scope, managerId);
+    this.applyOwned(schoolsQb, this.ownedInstitutionCondition('institution', scope, managerId));
 
     const studentsCountQb = this.studentsRepository.createQueryBuilder('student');
-    this.applyScopeOrLinked(studentsCountQb, 'student', scope, managerId);
+    this.applyOwnedStudents(studentsCountQb, scope, managerId);
 
     const genderQb = this.studentsRepository
       .createQueryBuilder('student')
       .select('student.gender', 'gender')
       .addSelect('COUNT(*)', 'count')
       .groupBy('student.gender');
-    this.applyScopeOrLinked(genderQb, 'student', scope, managerId);
+    this.applyOwnedStudents(genderQb, scope, managerId);
 
     const statusQb = this.studentsRepository
       .createQueryBuilder('student')
       .select('student.status', 'status')
       .addSelect('COUNT(*)', 'count')
       .groupBy('student.status');
-    this.applyScopeOrLinked(statusQb, 'student', scope, managerId);
+    this.applyOwnedStudents(statusQb, scope, managerId);
 
     const cardQb = this.studentsRepository
       .createQueryBuilder('student')
@@ -417,7 +507,7 @@ export class AreaService {
       .select(`COALESCE("card"."status"::text, 'no_card')`, 'status')
       .addSelect('COUNT(*)', 'count')
       .groupBy(`COALESCE("card"."status"::text, 'no_card')`);
-    this.applyScopeOrLinked(cardQb, 'student', scope, managerId);
+    this.applyOwnedStudents(cardQb, scope, managerId);
 
     const topSchoolsQb = this.studentsRepository
       .createQueryBuilder('student')
@@ -431,7 +521,7 @@ export class AreaService {
       .addGroupBy('institution.principalName')
       .orderBy('count', 'DESC')
       .limit(8);
-    this.applyScopeOrLinked(topSchoolsQb, 'student', scope, managerId);
+    this.applyOwnedStudents(topSchoolsQb, scope, managerId, 'institution');
 
     const trendQb = this.studentsRepository
       .createQueryBuilder('student')
@@ -442,7 +532,7 @@ export class AreaService {
       )
       .groupBy('month')
       .orderBy('month', 'ASC');
-    this.applyScopeOrLinked(trendQb, 'student', scope, managerId);
+    this.applyOwnedStudents(trendQb, scope, managerId);
 
     const [
       schools,
@@ -461,7 +551,7 @@ export class AreaService {
         const qb = this.studentsRepository
           .createQueryBuilder('student')
           .where('student.certificateIssued = true');
-        this.applyScopeOrLinked(qb, 'student', scope, managerId);
+        this.applyOwnedStudents(qb, scope, managerId);
         return qb.getCount();
       })(),
       genderQb.getRawMany<{ gender: string; count: string }>(),
@@ -474,7 +564,7 @@ export class AreaService {
         count: string;
       }>(),
       trendQb.getRawMany<{ month: string; count: string }>(),
-      this.getSubAreaDistribution(scope),
+      this.getSubAreaDistribution(scope, managerId),
     ]);
 
     const asCount = (
@@ -546,6 +636,7 @@ export class AreaService {
       monthlyTrend,
       subAreas,
       ...(await this.getBroaderAnalytics(scope, managerId)),
+      ...(await this.getAreaOverview(scope)),
     };
   }
 
@@ -554,7 +645,7 @@ export class AreaService {
    * (regions for a province manager, districts for a region manager, …). Empty
    * when the manager is already at tehsil level.
    */
-  private async getSubAreaDistribution(scope: AreaScope) {
+  private async getSubAreaDistribution(scope: AreaScope, managerId: string | null) {
     const child = childLevel(scope.level);
     if (!child) return [];
     const column = child as GeoColumn;
@@ -577,7 +668,7 @@ export class AreaService {
       .limit(12)
       .setParameter('genderMale', Gender.MALE)
       .setParameter('genderFemale', Gender.FEMALE);
-    this.applyScope(qb, 'student', scope);
+    this.applyOwnedStudents(qb, scope, managerId);
 
     const rows = await qb.getRawMany<{
       name: string;
@@ -687,7 +778,9 @@ export class AreaService {
       .where('institution.approvalStatus = :approved', {
         approved: InstitutionApprovalStatus.APPROVED,
       });
-    this.applyScope(qb, 'institution', scope);
+    // Only schools that earn this franchise commission (see the ownership rules above), with the same
+    // drill-down filter and search as before.
+    this.applyOwned(qb, this.ownedInstitutionCondition('institution', scope, managerId));
     this.applySubFilter(qb, 'institution', scope, filter);
     if (search) {
       qb.andWhere(
@@ -695,39 +788,20 @@ export class AreaService {
         { search: `%${search}%` },
       );
     }
-    const inArea = await qb.getMany();
-
-    // Schools linked to this franchise by an admin or signup code earn it commission, even outside its area,
-    // so they are listed too. The same drill-down filter and search apply.
-    const linkedQb = this.institutionsRepository
-      .createQueryBuilder('institution')
-      .where('institution.approvalStatus = :approved', {
-        approved: InstitutionApprovalStatus.APPROVED,
-      })
-      .andWhere('institution.franchiseId = :managerId', { managerId: managerId ?? '' });
-    this.applySubFilter(linkedQb, 'institution', scope, filter);
-    if (search) {
-      linkedQb.andWhere(
-        '(institution.name ILIKE :search OR institution.principalName ILIKE :search OR institution.city ILIKE :search)',
-        { search: `%${search}%` },
-      );
-    }
-    const linked = managerId ? await linkedQb.getMany() : [];
-
-    const byId = new Map(inArea.map((i) => [i.id, i]));
-    for (const i of linked) byId.set(i.id, i);
-    const institutions = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const institutions = (await qb.getMany()).sort((a, b) => a.name.localeCompare(b.name));
     if (institutions.length === 0) return [];
 
-    const counts = await this.studentsRepository
+    // Only the students this franchise earns from, so the total matches its commission.
+    const countsQb = this.studentsRepository
       .createQueryBuilder('student')
       .select('student.institutionId', 'institutionId')
       .addSelect('COUNT(*)', 'count')
       .where('student.institutionId IN (:...ids)', {
         ids: institutions.map((i) => i.id),
       })
-      .groupBy('student.institutionId')
-      .getRawMany<{ institutionId: string; count: string }>();
+      .groupBy('student.institutionId');
+    this.applyOwnedStudents(countsQb, scope, managerId);
+    const counts = await countsQb.getRawMany<{ institutionId: string; count: string }>();
     const countMap = new Map(
       counts.map((r) => [r.institutionId, Number(r.count)]),
     );
@@ -759,22 +833,24 @@ export class AreaService {
     if (!institution) {
       throw new NotFoundException('School not found');
     }
-    // Enforce scope: every fixed column must match, unless the school is linked to this franchise.
+    // Enforce the commission rule: this school must be one that earns this franchise (same rule as the list).
     const managerId = await this.getManagerId(userId);
-    const linkedToMe = Boolean(managerId) && institution.franchiseId === managerId;
-    const withinScope =
-      linkedToMe ||
-      requiredAreaColumns(scope.level).every(
-        (col) => (institution[col] ?? null) === (scope[col] ?? null),
-      );
-    if (!withinScope) {
+    const ownershipQb = this.institutionsRepository
+      .createQueryBuilder('institution')
+      .where('institution.id = :institutionId', { institutionId });
+    this.applyOwned(ownershipQb, this.ownedInstitutionCondition('institution', scope, managerId));
+    if ((await ownershipQb.getCount()) === 0) {
       throw new ForbiddenException('This school is outside your area');
     }
 
-    const base = () =>
-      this.studentsRepository
+    // Only the students this franchise earns from.
+    const base = () => {
+      const qb = this.studentsRepository
         .createQueryBuilder('student')
         .where('student.institutionId = :institutionId', { institutionId });
+      this.applyOwnedStudents(qb, scope, managerId);
+      return qb;
+    };
 
     const [total, genderRows, statusRows, cardRows, classRows] =
       await Promise.all([
@@ -1139,24 +1215,12 @@ export class AreaService {
       .where('company.approvalStatus = :approved', {
         approved: InstitutionApprovalStatus.APPROVED,
       });
-    this.applyScope(qb, 'company', scope);
+    // Only the companies that earn this franchise commission (see the ownership rules above).
+    this.applyOwned(qb, this.ownedInstitutionCondition('company', scope, managerId));
     this.applySubFilter(qb, 'company', scope, filter);
     if (search) qb.andWhere(searchClause, { search: `%${search}%` });
-    const inArea = await qb.getMany();
-
-    const linkedQb = this.companiesRepository
-      .createQueryBuilder('company')
-      .where('company.approvalStatus = :approved', {
-        approved: InstitutionApprovalStatus.APPROVED,
-      })
-      .andWhere('company.franchiseId = :managerId', { managerId: managerId ?? '' });
-    this.applySubFilter(linkedQb, 'company', scope, filter);
-    if (search) linkedQb.andWhere(searchClause, { search: `%${search}%` });
-    const linked = managerId ? await linkedQb.getMany() : [];
-
-    const byId = new Map(inArea.map((c) => [c.id, c]));
-    for (const c of linked) byId.set(c.id, c);
-    return [...byId.values()]
+    const companies = await qb.getMany();
+    return companies
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((c) => ({
         id: c.id,
