@@ -16,6 +16,7 @@ import { Employee } from './entities/employee.entity';
 import { EmployeeCard } from './entities/employee-card.entity';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
+import { EmployeeChangeRequestDto } from './dto/employee-change-request.dto';
 import { CompaniesService } from './companies.service';
 import { CardsService } from '../cards/cards.service';
 import { PaymentsService } from '../payments/payments.service';
@@ -334,14 +335,22 @@ export class EmployeesService {
    * Employee asks to change name, father's or husband's name, date of birth, gender,
    * blood group, CNIC, location or nominee details. An admin approves first.
    */
-  async requestOwnChanges(userId: string, dto: UpdateEmployeeDto) {
+  async requestOwnChanges(userId: string, dto: EmployeeChangeRequestDto) {
     const employee = await this.findByUserId(userId);
+    const { holderNote, ...fields } = dto;
     return this.changeRequests.submitFields({
       entityType: 'employee',
       entity: asProfileRecord(employee),
       actor: { userId, role: UserRole.EMPLOYEE },
-      fields: asRecord(dto),
+      fields: asRecord(fields),
+      holderNote: holderNote?.trim() || null,
     });
+  }
+
+  /** The employee's own change requests and their outcome. */
+  async listMyChangeRequests(userId: string) {
+    const employee = await this.findByUserId(userId);
+    return this.changeRequests.listOwn('employee', employee.id);
   }
 
   /**

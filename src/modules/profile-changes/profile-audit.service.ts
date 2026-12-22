@@ -16,6 +16,7 @@ import {
 } from '../email/interfaces/email-provider.interface';
 import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { UserRole } from '../users/enums/user-role.enum';
+import { ConfigService } from '@nestjs/config';
 
 /** The person whose profile changed. */
 export interface HolderRef {
@@ -73,6 +74,7 @@ export class ProfileAuditService {
     private readonly logsRepository: Repository<ProfileChangeLog>,
     @InjectDataSource() private readonly dataSource: DataSource,
     @Inject(EMAIL_SERVICE) private readonly email: EmailProvider,
+    private readonly config: ConfigService,
   ) {}
 
   async record(entry: {
@@ -123,6 +125,34 @@ export class ProfileAuditService {
         to,
         subject: 'Your Student Smart Card details were updated',
         text,
+      }),
+    );
+  }
+
+  /**
+   * Tells the admin team that a holder sent a change request, so it is reviewed
+   * without anyone having to open the page first. Only the field names are sent.
+   */
+  async notifyAdminOfRequest(request: {
+    entityType: ProfileEntityType;
+    holderName: string;
+    fields: ChangeSet;
+    holderNote: string | null;
+  }): Promise<void> {
+    const to = this.config.get<string>('ADMIN_NOTIFICATION_EMAIL');
+    if (!to) return;
+    const lines = [
+      `${request.holderName} (${request.entityType}) asked to change: ${describeChangedFields(request.fields)}.`,
+    ];
+    if (request.holderNote) {
+      lines.push('', `Note from the holder: ${request.holderNote}`);
+    }
+    lines.push('', 'Review it in the admin portal under Profile Requests.');
+    await notifySafely(this.logger, 'Profile change request', () =>
+      this.email.sendMail({
+        to,
+        subject: `Profile change request: ${request.holderName}`,
+        text: lines.join('\n'),
       }),
     );
   }

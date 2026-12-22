@@ -24,6 +24,7 @@ import { IndividualsService } from './individuals.service';
 import { CreateIndividualApplicationDto } from './dto/create-individual-application.dto';
 import { UpdateIndividualApplicationDto } from './dto/update-individual-application.dto';
 import { AdminUpdateIndividualDto } from './dto/admin-update-individual.dto';
+import { IndividualChangeRequestDto } from './dto/individual-change-request.dto';
 import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
 import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import {
@@ -177,8 +178,15 @@ export class IndividualsController {
   /** Holder asks to change identity, location or nominee details. An admin approves. */
   @Post('me/change-requests')
   @Roles(UserRole.INDIVIDUAL)
-  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: AdminUpdateIndividualDto) {
+  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: IndividualChangeRequestDto) {
     return this.individualsService.requestMyChanges(userId, dto);
+  }
+
+  /** The individual's own change requests, newest first, with status and review notes. */
+  @Get('me/change-requests')
+  @Roles(UserRole.INDIVIDUAL)
+  listMyChangeRequests(@CurrentUser('sub') userId: string) {
+    return this.individualsService.listMyChangeRequests(userId);
   }
 
   /** Admin only: replace an individual's photo. */

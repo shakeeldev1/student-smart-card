@@ -57,6 +57,17 @@ export interface ProfileChangeRequestRow {
   changes: ChangeSet;
 }
 
+/** One of the holder's own requests, as shown on their profile page. */
+export interface HolderChangeRequestRow {
+  id: string;
+  status: ProfileChangeStatus;
+  holderNote: string | null;
+  createdAt: Date;
+  reviewedAt: Date | null;
+  reviewNote: string | null;
+  fields: string[];
+}
+
 /** Human wording for the fields in a change, e.g. `photo, contact number`. */
 function describeFields(changes: ChangeSet): string {
   const names = Object.keys(changes).map((key) =>
@@ -170,7 +181,37 @@ export class ProfileChangeRequestsService {
       changes,
       note: params.holderNote ?? null,
     });
+    await this.audit.notifyAdminOfRequest({
+      entityType: params.entityType,
+      holderName: params.entity.fullName,
+      fields: changes,
+      holderNote: params.holderNote ?? null,
+    });
     return saved;
+  }
+
+  /** The holder's own requests, newest first, with status and any review note. */
+  async listOwn(
+    entityType: ProfileEntityType,
+    entityId: string,
+    limit = 20,
+  ): Promise<HolderChangeRequestRow[]> {
+    const rows = await this.requestsRepository.find({
+      where: { entityType, entityId },
+      order: { createdAt: 'DESC' },
+      take: limit,
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      status: row.status,
+      holderNote: row.holderNote,
+      createdAt: row.createdAt,
+      reviewedAt: row.reviewedAt,
+      reviewNote: row.reviewNote,
+      fields: Object.keys(row.proposed)
+        .filter((key) => key !== 'photoPublicId')
+        .map((key) => (key === 'photoUrl' ? 'Photo' : fieldLabel(key))),
+    }));
   }
 
   /** Pending (or any status) requests, with the current values beside the proposed ones. */

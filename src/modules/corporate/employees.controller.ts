@@ -26,6 +26,7 @@ import { PaymentStatus } from '../payments/enums/payment-status.enum';
 import { EmployeesService } from './employees.service';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
+import { EmployeeChangeRequestDto } from './dto/employee-change-request.dto';
 import { ReviewReasonDto } from './dto/update-company.dto';
 
 const MAX_PHOTO_SIZE_BYTES = 8 * 1024 * 1024;
@@ -168,8 +169,15 @@ export class EmployeesController {
   /** Employee asks to change identity details. An admin approves. */
   @Post('me/change-requests')
   @Roles(UserRole.EMPLOYEE)
-  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: UpdateEmployeeDto) {
+  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: EmployeeChangeRequestDto) {
     return this.employeesService.requestOwnChanges(userId, dto);
+  }
+
+  /** The employee's own change requests, newest first, with status and review notes. */
+  @Get('me/change-requests')
+  @Roles(UserRole.EMPLOYEE)
+  listMyChangeRequests(@CurrentUser('sub') userId: string) {
+    return this.employeesService.listMyChangeRequests(userId);
   }
 
   // ---- Company / admin management ----

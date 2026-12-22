@@ -19,6 +19,7 @@ import { User } from '../users/entities/user.entity';
 import { CreateIndividualApplicationDto } from './dto/create-individual-application.dto';
 import { UpdateIndividualApplicationDto } from './dto/update-individual-application.dto';
 import { AdminUpdateIndividualDto } from './dto/admin-update-individual.dto';
+import { IndividualChangeRequestDto } from './dto/individual-change-request.dto';
 import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
 import { UserRole } from '../users/enums/user-role.enum';
 import { ActorRef, ProfileAuditService, holderOf } from '../profile-changes/profile-audit.service';
@@ -575,19 +576,27 @@ export class IndividualsService {
    * Holder asks to change name, father's name, date of birth, gender, blood group,
    * location or nominee details. An admin approves before anything changes.
    */
-  async requestMyChanges(userId: string, dto: AdminUpdateIndividualDto) {
+  async requestMyChanges(userId: string, dto: IndividualChangeRequestDto) {
     const individual = await this.individualsRepository.findOne({
       where: { userId },
     });
     if (!individual) {
       throw new NotFoundException('No application found for this account');
     }
+    const { holderNote, ...fields } = dto;
     return this.changeRequests.submitFields({
       entityType: 'individual',
       entity: asProfileRecord(individual),
       actor: { userId, role: UserRole.INDIVIDUAL },
-      fields: asRecord(dto),
+      fields: asRecord(fields),
+      holderNote: holderNote?.trim() || null,
     });
+  }
+
+  /** The individual's own change requests and their outcome. */
+  async listMyChangeRequests(userId: string) {
+    const individual = await this.findMine(userId);
+    return this.changeRequests.listOwn('individual', individual.id);
   }
 
   async findAllAdmin(

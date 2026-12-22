@@ -23,6 +23,7 @@ import { UsersService } from '../users/users.service';
 import { CardsService } from '../cards/cards.service';
 import { Card } from '../cards/entities/card.entity';
 import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
+import { StudentChangeRequestDto } from './dto/student-change-request.dto';
 import { CardStatus } from '../cards/enums/card-status.enum';
 import { ProfileAuditService, holderOf, type ActorRef } from '../profile-changes/profile-audit.service';
 import {
@@ -669,14 +670,22 @@ export class StudentsService {
    * Student self-service: ask to change name, father's name, date of birth, gender or B-form
    * number. An admin approves before anything changes on the record.
    */
-  async requestOwnChanges(userId: string, dto: UpdateStudentDto) {
+  async requestOwnChanges(userId: string, dto: StudentChangeRequestDto) {
     const student = await this.findByUserId(userId);
+    const { holderNote, ...fields } = dto;
     return this.changeRequests.submitFields({
       entityType: 'student',
       entity: asProfileRecord(student),
       actor: { userId, role: UserRole.STUDENT },
-      fields: asRecord(dto),
+      fields: asRecord(fields),
+      holderNote: holderNote?.trim() || null,
     });
+  }
+
+  /** The student's own change requests and their outcome. */
+  async listMyChangeRequests(userId: string) {
+    const student = await this.findByUserId(userId);
+    return this.changeRequests.listOwn('student', student.id);
   }
 
   /**

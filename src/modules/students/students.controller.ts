@@ -26,6 +26,7 @@ import type { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 import { StudentsService } from './students.service';
 import { CreateStudentDto } from './dto/create-student.dto';
 import { UpdateStudentDto } from './dto/update-student.dto';
+import { StudentChangeRequestDto } from './dto/student-change-request.dto';
 import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
 import { PromoteStudentsDto } from './dto/promote-students.dto';
 import { UpdateOwnStudentProfileDto } from './dto/update-own-student-profile.dto';
@@ -206,8 +207,16 @@ export class StudentsController {
   @Post('me/change-requests')
   @UseGuards(RolesGuard)
   @Roles(UserRole.STUDENT)
-  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: UpdateStudentDto) {
+  requestMyChanges(@CurrentUser('sub') userId: string, @Body() dto: StudentChangeRequestDto) {
     return this.studentsService.requestOwnChanges(userId, dto);
+  }
+
+  /** The student's own change requests, newest first, with status and review notes. */
+  @Get('me/change-requests')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  listMyChangeRequests(@CurrentUser('sub') userId: string) {
+    return this.studentsService.listMyChangeRequests(userId);
   }
 
   @Post(':id/photo')
