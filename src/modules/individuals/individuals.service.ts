@@ -13,6 +13,8 @@ import { randomBytes } from 'crypto';
 import { Individual } from './entities/individual.entity';
 import { IndividualCard } from './entities/individual-card.entity';
 import { AreaManager } from '../area/entities/area-manager.entity';
+import { LINKABLE_FRANCHISE_LEVELS } from '../area/utils/linkable-franchise';
+
 import { User } from '../users/entities/user.entity';
 import { CreateIndividualApplicationDto } from './dto/create-individual-application.dto';
 import { UpdateIndividualApplicationDto } from './dto/update-individual-application.dto';
@@ -123,10 +125,16 @@ export class IndividualsService {
     let rootFranchiseId: string | null = null;
     const code = dto.franchiseCode?.trim();
     if (code) {
+      // Franchise codes are stored upper-case; schools and companies already match case-insensitively.
       const franchise = await this.areaManagersRepository.findOne({
-        where: { franchiseCode: code },
+        where: { franchiseCode: code.toUpperCase() },
       });
       if (franchise) {
+        if (!LINKABLE_FRANCHISE_LEVELS.includes(franchise.level)) {
+          throw new BadRequestException(
+            'This franchise code cannot be used for an individual. Use a district or country franchise code, or a member referral code.',
+          );
+        }
         franchiseId = franchise.id;
         rootFranchiseId = franchise.id;
       } else {
@@ -515,6 +523,29 @@ export class IndividualsService {
           }
         : null,
     };
+  }
+
+  /**
+   * Admin only: move an individual to a franchise, or clear it with null. The franchise also becomes the
+   * chain root, so the individual's own commission and the commission of people they refer follow it.
+   */
+  async assignFranchise(id: string, franchiseId: string | null): Promise<Individual> {
+    const individual = await this.findByIdOrThrow(id);
+    if (franchiseId) {
+      const franchise = await this.areaManagersRepository.findOne({
+        where: { id: franchiseId },
+        select: { id: true, level: true },
+      });
+      if (!franchise) {
+        throw new BadRequestException('franchiseId must be an existing franchise');
+      }
+      if (!LINKABLE_FRANCHISE_LEVELS.includes(franchise.level)) {
+        throw new BadRequestException('Individuals can only be assigned to a district or country franchise');
+      }
+    }
+    individual.franchiseId = franchiseId;
+    individual.rootFranchiseId = franchiseId;
+    return this.individualsRepository.save(individual);
   }
 
   private async findByIdOrThrow(id: string): Promise<Individual> {

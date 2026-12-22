@@ -22,6 +22,8 @@ import {
   RegistrationKind,
 } from '../../common/payments/registration-fee.util';
 import { AreaLevel } from '../area/enums/area-level.enum';
+import { Institution } from '../institutions/entities/institution.entity';
+import { Company } from '../corporate/entities/company.entity';
 import {
   CommissionChannel,
   COMMISSION_CHANNELS,
@@ -96,6 +98,10 @@ export class CommissionService {
     private readonly areaManagersRepository: Repository<AreaManager>,
     @InjectRepository(PaymentSettings)
     private readonly paymentSettingsRepository: Repository<PaymentSettings>,
+    @InjectRepository(Institution)
+    private readonly institutionsRepository: Repository<Institution>,
+    @InjectRepository(Company)
+    private readonly companiesRepository: Repository<Company>,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -183,6 +189,18 @@ export class CommissionService {
   }
 
   /**
+   * The franchise with this id when it is district or country level, otherwise null. Only these two
+   * levels earn commission from referrals and linked partners; province, region and tehsil do not.
+   */
+  private async referringFranchiseOf(franchiseId: string | null): Promise<AreaManager | null> {
+    if (!franchiseId) return null;
+    return this.areaManagersRepository.findOne({
+      where: { id: franchiseId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
+      select: { id: true, createdAt: true },
+    });
+  }
+
+  /**
    * Freeze the commission on a just-confirmed payment. Idempotent: does nothing
    * if the payment isn't confirmed, is already recorded, or isn't attributed to
    * a partner. Safe to call after every confirm path (single / batch / cash).
@@ -211,6 +229,8 @@ export class CommissionService {
     let primaryPartnerId: string | null = null;
     let areaRateKey: 'area_student' | 'area_employee' | null = null;
     let geo: { province: string | null; region: string | null; district: string | null } | null = null;
+    // The franchise the school or company is linked to (set by a signup code or an admin).
+    let linkedFranchiseId: string | null = null;
 
     if (payment.studentId) {
       primaryChannel = CommissionChannel.SCHOOL;
@@ -221,6 +241,15 @@ export class CommissionService {
       });
       primaryPartnerId = s?.institutionId ?? null;
       if (s) geo = { province: s.province, region: s.region, district: s.district };
+      if (primaryPartnerId) {
+        const school = await this.institutionsRepository.findOne({
+          where: { id: primaryPartnerId },
+          select: { id: true, franchiseId: true, franchiseDecidedByAdmin: true },
+        });
+        // Only a link set by an admin or a signup code redirects the override. An auto-linked school keeps
+        // paying each student's own district.
+        linkedFranchiseId = school?.franchiseDecidedByAdmin ? school.franchiseId : null;
+      }
     } else if (payment.employeeId) {
       primaryChannel = CommissionChannel.CORPORATE;
       areaRateKey = 'area_employee';
@@ -230,6 +259,13 @@ export class CommissionService {
       });
       primaryPartnerId = e?.companyId ?? null;
       if (e) geo = { province: e.province, region: e.region, district: e.district };
+      if (primaryPartnerId) {
+        const company = await this.companiesRepository.findOne({
+          where: { id: primaryPartnerId },
+          select: { id: true, franchiseId: true, franchiseDecidedByAdmin: true },
+        });
+        linkedFranchiseId = company?.franchiseDecidedByAdmin ? company.franchiseId : null;
+      }
     } else if (payment.individualId) {
       primaryChannel = CommissionChannel.FRANCHISE;
       const i = await this.individualsRepository.findOne({
@@ -252,29 +288,31 @@ export class CommissionService {
       dirty = true;
     }
 
-    // District area-manager override (students + employees only). A district
-    // manager is identified by province + region + district, so all three must
-    // be present on the registration to match one.
-    if (
-      payment.areaCommissionAmount == null &&
-      areaRateKey &&
-      geo?.province &&
-      geo?.region &&
-      geo?.district
-    ) {
-      const manager = await this.areaManagersRepository.findOne({
-        where: {
-          level: AreaLevel.DISTRICT,
-          province: geo.province,
-          region: geo.region,
-          district: geo.district,
-        },
-        select: { id: true, createdAt: true },
-      });
-      if (manager && this.isActiveAt(manager.createdAt, payment.reviewedAt)) {
-        payment.areaManagerId = manager.id;
+    // Area override (students + employees only). A school or company that joined through a
+    // A school or company linked to a district or country franchise sends its override to that franchise,
+    // even when another district manager matches its location (Q2). Otherwise the district manager matched
+    // by province, region and district earns it, and all three must be present on the registration.
+    if (payment.areaCommissionAmount == null && areaRateKey) {
+      const linked = await this.referringFranchiseOf(linkedFranchiseId);
+      if (linked && this.isActiveAt(linked.createdAt, payment.reviewedAt)) {
+        payment.areaManagerId = linked.id;
         payment.areaCommissionAmount = await this.getRate(areaRateKey, variant);
         dirty = true;
+      } else if (geo?.province && geo?.region && geo?.district) {
+        const manager = await this.areaManagersRepository.findOne({
+          where: {
+            level: AreaLevel.DISTRICT,
+            province: geo.province,
+            region: geo.region,
+            district: geo.district,
+          },
+          select: { id: true, createdAt: true },
+        });
+        if (manager && this.isActiveAt(manager.createdAt, payment.reviewedAt)) {
+          payment.areaManagerId = manager.id;
+          payment.areaCommissionAmount = await this.getRate(areaRateKey, variant);
+          dirty = true;
+        }
       }
     }
 
@@ -284,36 +322,38 @@ export class CommissionService {
     // signup). The direct referrer earns referral_individual. The district
     // franchise that started the chain earns referral_district, and only if it is
     // a district-level manager that existed when the payment was confirmed.
+    // Automatic individual-to-individual referral. Fires only when the referee is an individual who
+    // signed up with ANOTHER individual's referral code (so no franchise commission was credited above
+    // — the two are mutually exclusive at signup). The direct referrer earns referral_individual, unless
+    // the chain starts at a country-level franchise: then the country franchise takes that reward (Q3).
+    // The chain's franchise (district or country) earns referral_district if it was active at confirmation.
     if (payment.individualId && payment.referralCommissionAmount == null) {
       const referee = await this.individualsRepository.findOne({
         where: { id: payment.individualId },
-        select: { id: true, referredByIndividualId: true },
+        select: { id: true, referredByIndividualId: true, franchiseId: true },
       });
-      if (referee?.referredByIndividualId) {
+      // A person assigned to a franchise earns it instead of their referrer (one credit per person).
+      if (referee?.referredByIndividualId && !referee.franchiseId) {
+        const rootId = await this.resolveRootFranchiseId(referee.referredByIndividualId);
+        const root = rootId
+          ? await this.areaManagersRepository.findOne({
+              where: { id: rootId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
+              select: { id: true, createdAt: true, level: true },
+            })
+          : null;
+        const rootActive = root ? this.isActiveAt(root.createdAt, payment.reviewedAt) : false;
+        const countryChain = root?.level === AreaLevel.COUNTRY && rootActive;
+
         payment.referralChannel = CommissionChannel.REFERRAL_INDIVIDUAL;
-        payment.referralPartnerId = referee.referredByIndividualId;
-        payment.referralCommissionAmount = await this.getRate(
-          'referral_individual',
-          variant,
-        );
+        payment.referralPartnerId =
+          countryChain && root ? root.id : referee.referredByIndividualId;
+        payment.referralCommissionAmount = await this.getRate('referral_individual', variant);
         dirty = true;
 
-        if (payment.referralDistrictAmount == null) {
-          const rootId = await this.resolveRootFranchiseId(referee.referredByIndividualId);
-          const root = rootId
-            ? await this.areaManagersRepository.findOne({
-                where: { id: rootId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
-                select: { id: true, createdAt: true },
-              })
-            : null;
-          if (root && this.isActiveAt(root.createdAt, payment.reviewedAt)) {
-            payment.referralDistrictPartnerId = root.id;
-            payment.referralDistrictAmount = await this.getRate(
-              'referral_district',
-              variant,
-            );
-            dirty = true;
-          }
+        if (payment.referralDistrictAmount == null && root && rootActive) {
+          payment.referralDistrictPartnerId = root.id;
+          payment.referralDistrictAmount = await this.getRate('referral_district', variant);
+          dirty = true;
         }
       }
     }
@@ -417,7 +457,11 @@ export class CommissionService {
       .select('p.referralPartnerId', 'pid')
       .addSelect('COUNT(*)', 'count')
       .addSelect('COALESCE(SUM(p.referralCommissionAmount), 0)', 'earned')
-      .where('p.referralChannel = :ch', { ch: CommissionChannel.REFERRAL_DISTRICT })
+      // A franchise is the referral partner on REFERRAL_DISTRICT, and on REFERRAL_INDIVIDUAL when a country
+      // franchise takes a whole chain (Q3). Both count toward its balance.
+      .where('p.referralChannel IN (:...refChannels)', {
+        refChannels: [CommissionChannel.REFERRAL_DISTRICT, CommissionChannel.REFERRAL_INDIVIDUAL],
+      })
       .andWhere('p.referralPartnerId IN (:...ids)', { ids })
       .andWhere('p.referralCommissionAmount IS NOT NULL')
       // Only confirmed referee payments count, matching franchise/area earnings.
@@ -446,7 +490,7 @@ export class CommissionService {
            WHERE status = 'confirmed' AND "commissionChannel" = 'franchise' AND "commissionPartnerId" = ANY($1::uuid[])
          UNION
          SELECT "referralPartnerId", id FROM payments
-           WHERE status = 'confirmed' AND "referralChannel" = 'referral_district' AND "referralPartnerId" = ANY($1::uuid[])
+           WHERE status = 'confirmed' AND "referralChannel" IN ('referral_district', 'referral_individual') AND "referralPartnerId" = ANY($1::uuid[])
          UNION
          SELECT "referralDistrictPartnerId", id FROM payments
            WHERE status = 'confirmed' AND "referralDistrictPartnerId" = ANY($1::uuid[])
@@ -633,8 +677,8 @@ export class CommissionService {
               managerId,
             })
             .orWhere('p.areaManagerId = :managerId', { managerId })
-            .orWhere('(p.referralChannel = :refDistrict AND p.referralPartnerId = :managerId)', {
-              refDistrict: CommissionChannel.REFERRAL_DISTRICT,
+            .orWhere('(p.referralChannel IN (:...refChannels) AND p.referralPartnerId = :managerId)', {
+              refChannels: [CommissionChannel.REFERRAL_DISTRICT, CommissionChannel.REFERRAL_INDIVIDUAL],
               managerId,
             })
             .orWhere('p.referralDistrictPartnerId = :managerId', { managerId }),
@@ -664,7 +708,8 @@ export class CommissionService {
         earnings.push({ ...base, source: 'district_override', amount: p.areaCommissionAmount });
       }
       if (
-        p.referralChannel === CommissionChannel.REFERRAL_DISTRICT &&
+        (p.referralChannel === CommissionChannel.REFERRAL_DISTRICT ||
+          p.referralChannel === CommissionChannel.REFERRAL_INDIVIDUAL) &&
         p.referralPartnerId === managerId &&
         p.referralCommissionAmount != null
       ) {

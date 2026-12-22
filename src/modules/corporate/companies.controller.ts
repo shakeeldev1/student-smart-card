@@ -23,6 +23,7 @@ import { UserRole } from '../users/enums/user-role.enum';
 import { InstitutionApprovalStatus } from '../institutions/enums/institution-approval-status.enum';
 import { CompaniesService } from './companies.service';
 import { UpdateCompanyDto, ReviewReasonDto } from './dto/update-company.dto';
+import { AssignFranchiseDto } from '../../common/dto/assign-franchise.dto';
 
 const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -124,6 +125,12 @@ export class CompaniesController {
   @Roles(UserRole.ADMIN)
   update(@Param('id') id: string, @Body() dto: UpdateCompanyDto) {
     return this.companiesService.update(id, dto);
+  }
+
+  @Patch(':id/franchise')
+  @Roles(UserRole.ADMIN)
+  assignFranchise(@Param('id') id: string, @Body() dto: AssignFranchiseDto) {
+    return this.companiesService.assignFranchise(id, dto.franchiseId);
   }
 
   @Patch(':id/approve')

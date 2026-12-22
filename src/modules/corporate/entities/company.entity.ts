@@ -9,6 +9,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
+import { AreaManager } from '../../area/entities/area-manager.entity';
 import { InstitutionApprovalStatus } from '../../institutions/enums/institution-approval-status.enum';
 
 /**
@@ -82,6 +83,23 @@ export class Company {
   @Index({ unique: true, where: '"referralCode" IS NOT NULL' })
   @Column({ type: 'varchar', nullable: true })
   referralCode: string | null;
+
+  /**
+   * The franchise this company belongs to. Set when it joins through a franchise code, or
+   * when an admin assigns it. A country-level franchise here takes the district override on
+   * the company's employees.
+   */
+  @Index('IDX_companies_franchise_id')
+  @Column({ type: 'uuid', name: 'franchise_id', nullable: true })
+  franchiseId: string | null;
+
+  @ManyToOne(() => AreaManager, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'franchise_id', foreignKeyConstraintName: 'FK_companies_franchise_id' })
+  franchise: AreaManager | null;
+
+  /** True once a franchise is chosen by a code or an admin. Approval then never re-links it. */
+  @Column({ type: 'boolean', name: 'franchise_decided_by_admin', default: false })
+  franchiseDecidedByAdmin: boolean;
 
   @Column({ type: 'varchar', nullable: true })
   logoUrl: string | null;

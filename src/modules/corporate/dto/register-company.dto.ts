@@ -106,6 +106,12 @@ export class RegisterCompanyDto {
   })
   phone?: string;
 
+  /** Optional franchise or referral code. Links the account to that franchise (district or country). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  franchiseCode?: string;
+
   @ValidateNested()
   @Type(() => CompanyRegistrationDto)
   company: CompanyRegistrationDto;

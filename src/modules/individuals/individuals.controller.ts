@@ -11,6 +11,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { AssignFranchiseDto } from '../../common/dto/assign-franchise.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import type { Multer } from 'multer';
@@ -151,6 +152,12 @@ export class IndividualsController {
   @Roles(UserRole.OPERATOR, UserRole.EFU, UserRole.ADMIN)
   findOne(@Param('id') id: string) {
     return this.individualsService.findOneAdmin(id);
+  }
+
+  @Patch(':id/franchise')
+  @Roles(UserRole.ADMIN)
+  assignFranchise(@Param('id') id: string, @Body() dto: AssignFranchiseDto) {
+    return this.individualsService.assignFranchise(id, dto.franchiseId);
   }
 
   @Patch(':id/approve')

@@ -29,6 +29,7 @@ import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { AreaManager } from '../area/entities/area-manager.entity';
 import { AreaLevel } from '../area/enums/area-level.enum';
 import { matchDistrictFranchise } from './utils/franchise-match.util';
+import { LINKABLE_FRANCHISE_LEVELS, NOT_LINKABLE_FRANCHISE_MESSAGE } from '../area/utils/linkable-franchise';
 import {
   isAdminFranchiseDecision,
   shouldAutoLinkFranchise,
@@ -44,6 +45,9 @@ export interface InstitutionAdminFilters {
 
 export interface CreateInstitutionInput {
   ownerUserId: string;
+  /** Franchise chosen with a code at signup (null when none). */
+  franchiseId?: string | null;
+  franchiseDecidedByAdmin?: boolean;
   name: string;
   registrationNumber: string;
   type: InstitutionType;
@@ -270,6 +274,23 @@ export class InstitutionsService {
     return matchDistrictFranchise(district, managers);
   }
 
+  /**
+   * The franchise (district or country) whose code a school entered at signup. Throws when the
+   * code is unknown, so a mistyped code is not silently dropped.
+   */
+  async findFranchiseByCode(code: string): Promise<AreaManager> {
+    const manager = await this.areaManagersRepository.findOne({
+      where: { franchiseCode: code.trim().toUpperCase() },
+    });
+    if (!manager) {
+      throw new BadRequestException('Invalid franchise code. Check it or leave it blank.');
+    }
+    if (!LINKABLE_FRANCHISE_LEVELS.includes(manager.level)) {
+      throw new BadRequestException(NOT_LINKABLE_FRANCHISE_MESSAGE);
+    }
+    return manager;
+  }
+
   async approve(id: string, approvedByUserId: string): Promise<Institution> {
     const institution = await this.findById(id);
     institution.approvalStatus = InstitutionApprovalStatus.APPROVED;
@@ -379,13 +400,17 @@ export class InstitutionsService {
     dto: UpdateInstitutionDto,
   ): Promise<Institution> {
     const institution = await this.findById(id);
-    // Admin override of the franchise link: must be a district-level franchise, or null to clear.
+    // Admin override of the franchise link: any existing franchise (district or country), or null to clear.
     if (dto.franchiseId) {
-      const isDistrictFranchise = await this.areaManagersRepository.exists({
-        where: { id: dto.franchiseId, level: AreaLevel.DISTRICT },
+      const franchise = await this.areaManagersRepository.findOne({
+        where: { id: dto.franchiseId },
+        select: { id: true, level: true },
       });
-      if (!isDistrictFranchise) {
-        throw new BadRequestException('franchiseId must be a district-level franchise');
+      if (!franchise) {
+        throw new BadRequestException('franchiseId must be an existing franchise');
+      }
+      if (!LINKABLE_FRANCHISE_LEVELS.includes(franchise.level)) {
+        throw new BadRequestException(NOT_LINKABLE_FRANCHISE_MESSAGE);
       }
     }
     if (isAdminFranchiseDecision(dto)) {

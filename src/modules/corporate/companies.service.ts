@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   Logger,
@@ -13,6 +14,11 @@ import {
 } from '../email/interfaces/email-provider.interface';
 import { notifySafely, resolveContactEmail } from '../email/notify.util';
 import { Company } from './entities/company.entity';
+import { AreaManager } from '../area/entities/area-manager.entity';
+import { AreaLevel } from '../area/enums/area-level.enum';
+import { matchDistrictFranchise } from '../institutions/utils/franchise-match.util';
+import { shouldAutoLinkFranchise } from '../institutions/utils/franchise-link-rules';
+import { LINKABLE_FRANCHISE_LEVELS, NOT_LINKABLE_FRANCHISE_MESSAGE } from '../area/utils/linkable-franchise';
 import { Employee } from './entities/employee.entity';
 import {
   buildReferralCode,
@@ -35,6 +41,9 @@ export interface CompanyAdminFilters {
 
 export interface CreateCompanyInput {
   ownerUserId: string;
+  /** Franchise chosen with a code at signup (null when none). */
+  franchiseId?: string | null;
+  franchiseDecidedByAdmin?: boolean;
   name: string;
   registrationNumber: string;
   address: string;
@@ -59,6 +68,8 @@ export class CompaniesService {
   constructor(
     @InjectRepository(Company)
     private readonly companiesRepository: Repository<Company>,
+    @InjectRepository(AreaManager)
+    private readonly areaManagersRepository: Repository<AreaManager>,
     @InjectRepository(Employee)
     private readonly employeesRepository: Repository<Employee>,
     private readonly cloudinaryService: CloudinaryService,
@@ -227,12 +238,28 @@ export class CompaniesService {
     return company;
   }
 
+  /**
+   * The district-level franchise that matches a company's district, or null when there is no single
+   * match. Mirrors the school rule: ambiguous matches are left for an admin.
+   */
+  async findFranchiseIdForDistrict(district: string | null): Promise<string | null> {
+    const managers = await this.areaManagersRepository.find({
+      where: { level: AreaLevel.DISTRICT },
+      select: { id: true, level: true, district: true },
+    });
+    return matchDistrictFranchise(district, managers);
+  }
+
   async approve(id: string, approvedByUserId: string): Promise<Company> {
     const company = await this.findById(id);
     company.approvalStatus = InstitutionApprovalStatus.APPROVED;
     company.approvedByUserId = approvedByUserId;
     company.approvedAt = new Date();
     company.rejectionReason = null;
+    // Link the company to its district franchise once, unless it has a link or an admin decision (same rule as schools).
+    if (shouldAutoLinkFranchise(company)) {
+      company.franchiseId = await this.findFranchiseIdForDistrict(company.district);
+    }
     const saved = await this.companiesRepository.save(company);
     // Assign a reference code on approval so it exists before the company asks.
     await this.ensureReferralCode(saved).catch(() => undefined);
@@ -324,6 +351,43 @@ export class CompaniesService {
   async update(id: string, dto: UpdateCompanyDto): Promise<Company> {
     const company = await this.findById(id);
     Object.assign(company, dto);
+    return this.companiesRepository.save(company);
+  }
+
+  /**
+   * The franchise (district or country) whose code a company entered at signup. Throws when the
+   * code is unknown, so a mistyped code is not silently dropped.
+   */
+  async findFranchiseByCode(code: string): Promise<AreaManager> {
+    const manager = await this.areaManagersRepository.findOne({
+      where: { franchiseCode: code.trim().toUpperCase() },
+    });
+    if (!manager) {
+      throw new BadRequestException('Invalid franchise code. Check it or leave it blank.');
+    }
+    if (!LINKABLE_FRANCHISE_LEVELS.includes(manager.level)) {
+      throw new BadRequestException(NOT_LINKABLE_FRANCHISE_MESSAGE);
+    }
+    return manager;
+  }
+
+  /** Admin only: set or clear a company's franchise. Counts as an admin decision. */
+  async assignFranchise(id: string, franchiseId: string | null): Promise<Company> {
+    const company = await this.findById(id);
+    if (franchiseId) {
+      const franchise = await this.areaManagersRepository.findOne({
+        where: { id: franchiseId },
+        select: { id: true, level: true },
+      });
+      if (!franchise) {
+        throw new BadRequestException('franchiseId must be an existing franchise');
+      }
+      if (!LINKABLE_FRANCHISE_LEVELS.includes(franchise.level)) {
+        throw new BadRequestException(NOT_LINKABLE_FRANCHISE_MESSAGE);
+      }
+    }
+    company.franchiseId = franchiseId;
+    company.franchiseDecidedByAdmin = true;
     return this.companiesRepository.save(company);
   }
 

@@ -112,6 +112,12 @@ export class RegisterSchoolDto {
   })
   phone?: string;
 
+  /** Optional franchise or referral code. Links the account to that franchise (district or country). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  franchiseCode?: string;
+
   @ValidateNested()
   @Type(() => InstitutionRegistrationDto)
   institution: InstitutionRegistrationDto;

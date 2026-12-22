@@ -122,6 +122,11 @@ export class AuthService {
     }
 
     const passwordHash = await this.hashPassword(dto.password);
+    // A franchise code (district or country) links the school to that franchise, and that choice is
+    // final: approval will not re-link it to the district match.
+    const franchise = dto.franchiseCode
+      ? await this.institutionsService.findFranchiseByCode(dto.franchiseCode)
+      : null;
 
     const { user, institution } = await this.dataSource.transaction(
       async (manager) => {
@@ -138,6 +143,8 @@ export class AuthService {
           {
             ownerUserId: user.id,
             ...dto.institution,
+            franchiseId: franchise?.id ?? null,
+            franchiseDecidedByAdmin: Boolean(franchise),
           },
         );
 
@@ -179,6 +186,10 @@ export class AuthService {
     }
 
     const passwordHash = await this.hashPassword(dto.password);
+    // A franchise code (district or country) links the company to that franchise. The choice is final.
+    const franchise = dto.franchiseCode
+      ? await this.companiesService.findFranchiseByCode(dto.franchiseCode)
+      : null;
 
     const { user, company } = await this.dataSource.transaction(
       async (manager) => {
@@ -193,6 +204,8 @@ export class AuthService {
         const company = await this.companiesService.createWithManager(manager, {
           ownerUserId: user.id,
           ...dto.company,
+          franchiseId: franchise?.id ?? null,
+          franchiseDecidedByAdmin: Boolean(franchise),
         });
 
         return { user, company };
