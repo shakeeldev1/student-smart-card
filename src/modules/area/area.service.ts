@@ -213,6 +213,171 @@ export class AreaService {
     }
   }
 
+  /**
+   * Area scope OR a franchise link. Unlike applyScopeOrLinked this takes the linking condition as given,
+   * so companies (linked by companies.franchiseId) and individuals (franchiseId or rootFranchiseId) can
+   * both use it. With no link, it is the plain scope.
+   */
+  private applyAreaOrLinked<T extends ObjectLiteral>(
+    qb: SelectQueryBuilder<T>,
+    alias: string,
+    scope: AreaScope,
+    linked: { sql: string; params: Record<string, string> } | null,
+  ): void {
+    if (!linked) {
+      this.applyScope(qb, alias, scope);
+      return;
+    }
+    const clauses = this.scopeClauses(alias, scope);
+    if (clauses.length === 0) return; // the scope already covers everything
+    qb.setParameters(linked.params);
+    qb.andWhere(
+      new Brackets((b) => {
+        clauses.forEach(([sql, params], i) => {
+          if (i === 0) b.where(sql, params);
+          else b.andWhere(sql, params);
+        });
+        b.orWhere(linked.sql);
+      }),
+    );
+  }
+
+  /**
+   * Companies, individuals and franchise earnings for the dashboard. Companies and individuals include
+   * everyone in the area plus everyone linked to this franchise, matching the schools rule.
+   * Aggregates only, never personal details.
+   */
+  private async getBroaderAnalytics(scope: AreaScope, managerId: string | null) {
+    const companyLink = managerId
+      ? { sql: 'company.franchiseId = :linkedFranchiseId', params: { linkedFranchiseId: managerId } }
+      : null;
+    const individualLink = managerId
+      ? {
+          sql: '(individual.franchiseId = :linkedFranchiseId OR individual.rootFranchiseId = :linkedFranchiseId)',
+          params: { linkedFranchiseId: managerId },
+        }
+      : null;
+
+    // Companies: approved only, same rule as the Companies page.
+    const companyQb = () => {
+      const qb = this.companiesRepository
+        .createQueryBuilder('company')
+        .where('company.approvalStatus = :approved', {
+          approved: InstitutionApprovalStatus.APPROVED,
+        });
+      this.applyAreaOrLinked(qb, 'company', scope, companyLink);
+      return qb;
+    };
+
+    const individualQb = () => {
+      const qb = this.individualsRepository.createQueryBuilder('individual');
+      this.applyAreaOrLinked(qb, 'individual', scope, individualLink);
+      return qb;
+    };
+
+    const individualStatusQb = individualQb()
+      .select('individual.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('individual.status');
+
+    const individualCardQb = individualQb()
+      .leftJoin('individual.card', 'card')
+      .select(`COALESCE("card"."status"::text, 'no_card')`, 'status')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy(`COALESCE("card"."status"::text, 'no_card')`);
+
+    const [
+      companyCount,
+      companyEmployeeRow,
+      companyTop,
+      linkedCompanies,
+      individualTotal,
+      individualStatusRows,
+      individualCardRows,
+      referredIndividuals,
+      summaries,
+    ] = await Promise.all([
+      companyQb().getCount(),
+      companyQb()
+        .select('COALESCE(SUM(company.numberOfEmployees), 0)', 'total')
+        .getRawOne<{ total: string }>(),
+      companyQb()
+        .select([
+          'company.id',
+          'company.name',
+          'company.city',
+          'company.district',
+          'company.franchiseId',
+          'company.numberOfEmployees',
+        ])
+        .orderBy('company.numberOfEmployees', 'DESC')
+        .addOrderBy('company.name', 'ASC')
+        .limit(8)
+        .getMany(),
+      managerId
+        ? this.companiesRepository.count({
+            where: {
+              franchiseId: managerId,
+              approvalStatus: InstitutionApprovalStatus.APPROVED,
+            },
+          })
+        : Promise.resolve(0),
+      individualQb().getCount(),
+      individualStatusQb.getRawMany<{ status: string; count: string }>(),
+      individualCardQb.getRawMany<{ status: string; count: string }>(),
+      managerId
+        ? this.individualsRepository.count({ where: { rootFranchiseId: managerId } })
+        : Promise.resolve(0),
+      managerId ? this.commissionService.getManagerSummaries([managerId]) : Promise.resolve(new Map()),
+    ]);
+
+    const asCount = (rows: Array<Record<string, string>>, key: string, value: string) =>
+      Number(rows.find((row) => row[key] === value)?.count ?? 0);
+
+    const summary = managerId ? summaries.get(managerId) : undefined;
+
+    return {
+      companies: {
+        total: companyCount,
+        linked: linkedCompanies,
+        declaredEmployees: Number(companyEmployeeRow?.total ?? 0),
+        top: companyTop.map((c) => ({
+          id: c.id,
+          name: c.name,
+          city: c.city,
+          district: c.district,
+          numberOfEmployees: c.numberOfEmployees,
+          linkedToFranchise: Boolean(managerId) && c.franchiseId === managerId,
+        })),
+      },
+      individuals: {
+        total: individualTotal,
+        referred: referredIndividuals,
+        statusBreakdown: {
+          pending: asCount(individualStatusRows, 'status', ApplicationStatus.PENDING),
+          approved: asCount(individualStatusRows, 'status', ApplicationStatus.APPROVED),
+          changes_requested: asCount(individualStatusRows, 'status', ApplicationStatus.CHANGES_REQUESTED),
+          rejected: asCount(individualStatusRows, 'status', ApplicationStatus.REJECTED),
+        },
+        cardBreakdown: {
+          active: asCount(individualCardRows, 'status', 'active'),
+          pending_verification: asCount(individualCardRows, 'status', 'pending_verification'),
+          suspended: asCount(individualCardRows, 'status', 'suspended'),
+          expired: asCount(individualCardRows, 'status', 'expired'),
+          no_card: asCount(individualCardRows, 'status', 'no_card'),
+        },
+      },
+      earnings: {
+        earned: summary?.earned ?? 0,
+        paid: summary?.paid ?? 0,
+        outstanding: summary?.outstanding ?? 0,
+        franchiseEarned: summary?.franchiseEarned ?? 0,
+        areaEarned: summary?.areaEarned ?? 0,
+        referralEarned: summary?.referralEarned ?? 0,
+      },
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // Manager-facing analytics (aggregate only — never student PII)
   // ---------------------------------------------------------------------------
@@ -380,6 +545,7 @@ export class AreaService {
       })),
       monthlyTrend,
       subAreas,
+      ...(await this.getBroaderAnalytics(scope, managerId)),
     };
   }
 
@@ -956,6 +1122,53 @@ export class AreaService {
       students: studentCounts.get(s.id) ?? 0,
       linkedBy: s.franchiseDecidedByAdmin ? 'Admin or signup code' : 'District match',
     }));
+  }
+
+  /**
+   * Companies a manager can see: approved companies in its area, plus those linked to the franchise by a
+   * signup code or admin decision (they earn commission even outside the area). Same drill-down filter and
+   * search as schools.
+   */
+  async listCompanies(userId: string, filter: SubFilter = {}, search?: string) {
+    const scope = await this.getScopeForUser(userId);
+    const managerId = await this.getManagerId(userId);
+    const searchClause = '(company.name ILIKE :search OR company.city ILIKE :search)';
+
+    const qb = this.companiesRepository
+      .createQueryBuilder('company')
+      .where('company.approvalStatus = :approved', {
+        approved: InstitutionApprovalStatus.APPROVED,
+      });
+    this.applyScope(qb, 'company', scope);
+    this.applySubFilter(qb, 'company', scope, filter);
+    if (search) qb.andWhere(searchClause, { search: `%${search}%` });
+    const inArea = await qb.getMany();
+
+    const linkedQb = this.companiesRepository
+      .createQueryBuilder('company')
+      .where('company.approvalStatus = :approved', {
+        approved: InstitutionApprovalStatus.APPROVED,
+      })
+      .andWhere('company.franchiseId = :managerId', { managerId: managerId ?? '' });
+    this.applySubFilter(linkedQb, 'company', scope, filter);
+    if (search) linkedQb.andWhere(searchClause, { search: `%${search}%` });
+    const linked = managerId ? await linkedQb.getMany() : [];
+
+    const byId = new Map(inArea.map((c) => [c.id, c]));
+    for (const c of linked) byId.set(c.id, c);
+    return [...byId.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        city: c.city,
+        province: c.province,
+        region: c.region,
+        district: c.district,
+        tehsil: c.tehsil,
+        numberOfEmployees: c.numberOfEmployees,
+        linkedToFranchise: Boolean(managerId) && c.franchiseId === managerId,
+      }));
   }
 
   private async getLinkedCompanies(managerId: string) {

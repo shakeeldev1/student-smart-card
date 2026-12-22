@@ -87,6 +87,18 @@ export class AreaController {
     return this.areaService.listSubAreas(userId, this.pickFilter(query));
   }
 
+  @Get('companies')
+  listCompanies(
+    @CurrentUser('sub') userId: string,
+    @Query() query: SubFilter & { search?: string },
+  ) {
+    return this.areaService.listCompanies(
+      userId,
+      this.pickFilter(query),
+      query.search,
+    );
+  }
+
   @Get('schools')
   listSchools(
     @CurrentUser('sub') userId: string,
