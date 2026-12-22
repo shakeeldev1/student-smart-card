@@ -190,6 +190,13 @@ export class ProfileChangeRequestsService {
     return saved;
   }
 
+  /** How many requests are waiting for a decision. Drives the admin nav badge. */
+  countPending(): Promise<number> {
+    return this.requestsRepository.count({
+      where: { status: ProfileChangeStatus.PENDING },
+    });
+  }
+
   /** The holder's own requests, newest first, with status and any review note. */
   async listOwn(
     entityType: ProfileEntityType,

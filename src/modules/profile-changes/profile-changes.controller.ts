@@ -31,6 +31,12 @@ export class ProfileChangesController {
     private readonly audit: ProfileAuditService,
   ) {}
 
+  /** Count of requests awaiting review, for the admin navigation badge. */
+  @Get('admin/pending-count')
+  async pendingCount() {
+    return { count: await this.requests.countPending() };
+  }
+
   @Get('admin')
   list(@Query('status') status?: string) {
     const value = (Object.values(ProfileChangeStatus) as string[]).includes(status ?? '')

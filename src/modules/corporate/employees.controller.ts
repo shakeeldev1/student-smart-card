@@ -27,6 +27,7 @@ import { EmployeesService } from './employees.service';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { EmployeeChangeRequestDto } from './dto/employee-change-request.dto';
+import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
 import { ReviewReasonDto } from './dto/update-company.dto';
 
 const MAX_PHOTO_SIZE_BYTES = 8 * 1024 * 1024;
@@ -223,6 +224,17 @@ export class EmployeesController {
     @Body() dto: UpdateEmployeeDto,
   ) {
     return this.employeesService.update(user, id, dto);
+  }
+
+  /** Admin only: correct the employee's smart card (number, status, expiry). */
+  @Patch(':id/card')
+  @Roles(UserRole.ADMIN)
+  updateCard(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() dto: UpdateCardAdminDto,
+  ) {
+    return this.employeesService.updateCardAsAdmin(user, id, dto);
   }
 
   @Post(':id/photo')

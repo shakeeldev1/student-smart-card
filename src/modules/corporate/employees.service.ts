@@ -19,6 +19,7 @@ import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { EmployeeChangeRequestDto } from './dto/employee-change-request.dto';
 import { CompaniesService } from './companies.service';
 import { CardsService } from '../cards/cards.service';
+import { UpdateCardAdminDto } from '../cards/dto/update-card-admin.dto';
 import { PaymentsService } from '../payments/payments.service';
 import { UsersService } from '../users/users.service';
 import { User } from '../users/entities/user.entity';
@@ -573,6 +574,31 @@ export class EmployeesService {
       await this.profileAudit.notifyHolderOfChanges(holderOf(saved), changes, actor);
     }
     return saved;
+  }
+
+  /** Admin only: correct an employee's smart card. The change is logged and the employee emailed. */
+  async updateCardAsAdmin(
+    actor: JwtPayload,
+    id: string,
+    dto: UpdateCardAdminDto,
+  ): Promise<EmployeeCard> {
+    const employee = await this.employeesRepository.findOne({ where: { id } });
+    if (!employee) {
+      throw new NotFoundException('Employee not found');
+    }
+    const { card, changes } = await this.cardsService.updateEmployeeCardAsAdmin(id, dto);
+    if (Object.keys(changes).length > 0) {
+      const who: ActorRef = { userId: actor.sub, role: actor.role };
+      await this.profileAudit.record({
+        entityType: 'employee',
+        entityId: id,
+        actor: who,
+        action: 'card_changed',
+        changes,
+      });
+      await this.profileAudit.notifyHolderOfChanges(holderOf(employee), changes, who);
+    }
+    return card;
   }
 
   async remove(currentUser: JwtPayload, id: string): Promise<void> {

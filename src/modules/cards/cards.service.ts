@@ -36,6 +36,7 @@ import {
 } from '../../common/geo/pakistan-geo-codes';
 import { isGoldenSuffix } from './golden-number.util';
 import { IntegrationEventsService } from '../integration-events/integration-events.service';
+import type { CardHolderKind } from '../integration-events/integration-event.types';
 
 export interface CardLookupResult {
   cardNumber: string;
@@ -197,6 +198,27 @@ export class CardsService {
     return { card: saved, changes };
   }
 
+  /** Admin correction of an employee's card (number, status, expiry). */
+  async updateEmployeeCardAsAdmin(
+    employeeId: string,
+    dto: UpdateCardAdminDto,
+  ): Promise<{ card: EmployeeCard; changes: ChangeSet }> {
+    const card = await this.employeeCardsRepository.findOne({
+      where: { employeeId },
+    });
+    if (!card) {
+      throw new NotFoundException('This employee does not have a card yet');
+    }
+    const previousStatus = card.status;
+    const changes = await this.applyAdminCardChanges(card, dto);
+    if (Object.keys(changes).length === 0) {
+      return { card, changes };
+    }
+    const saved = await this.employeeCardsRepository.save(card);
+    await this.notifyAdminCardChange('employee', previousStatus, saved);
+    return { card: saved, changes };
+  }
+
   /**
    * Applies the fields the admin sent to the card in memory and returns what changed,
    * as before and after values. A new card number must not already belong to another
@@ -237,7 +259,7 @@ export class CardsService {
   }
 
   private async notifyAdminCardChange(
-    holderType: 'student' | 'individual',
+    holderType: CardHolderKind,
     previousStatus: CardStatus,
     card: CardLike,
   ): Promise<void> {
