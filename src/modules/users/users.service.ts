@@ -419,6 +419,8 @@ export class UsersService {
     linked: Array<{
       role: UserRole;
       type: string;
+      /** Id of the linked student/individual/employee/institution/company/area-manager row. */
+      recordId: string;
       title: string;
       href: string | null;
       rows: Array<{ label: string; value: string }>;
@@ -436,6 +438,8 @@ export class UsersService {
     const linked: Array<{
       role: UserRole;
       type: string;
+      /** Id of the linked student/individual/employee/institution/company/area-manager row. */
+      recordId: string;
       title: string;
       href: string | null;
       rows: Array<{ label: string; value: string }>;
@@ -455,6 +459,7 @@ export class UsersService {
       linked.push({
         role: UserRole.STUDENT,
         type: 'student',
+        recordId: student.id,
         title: 'Student record',
         href: `/admin/students/${student.id}`,
         rows: [
@@ -470,6 +475,7 @@ export class UsersService {
       linked.push({
         role: UserRole.INDIVIDUAL,
         type: 'individual',
+        recordId: individual.id,
         title: 'Individual record',
         href: `/admin/individuals/${individual.id}`,
         rows: [
@@ -485,6 +491,7 @@ export class UsersService {
       linked.push({
         role: UserRole.EMPLOYEE,
         type: 'employee',
+        recordId: employee.id,
         title: 'Employee record',
         href: null,
         rows: [
@@ -500,6 +507,7 @@ export class UsersService {
       linked.push({
         role: UserRole.SCHOOL,
         type: 'school',
+        recordId: institution.id,
         title: 'School / institution',
         href: null,
         rows: [
@@ -514,6 +522,7 @@ export class UsersService {
       linked.push({
         role: UserRole.CORPORATE,
         type: 'company',
+        recordId: company.id,
         title: 'Company record',
         href: null,
         rows: [
@@ -528,6 +537,7 @@ export class UsersService {
       linked.push({
         role: UserRole.AREA_MANAGER,
         type: 'area_manager',
+        recordId: areaManager.id,
         title: 'Area manager scope',
         href: null,
         rows: [
