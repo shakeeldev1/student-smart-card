@@ -129,6 +129,43 @@ export class EmployeesController {
     return this.employeesService.findMineForUser(userId);
   }
 
+  @Get('me/referral-code')
+  @Roles(UserRole.EMPLOYEE)
+  myReferralCode(@CurrentUser('sub') userId: string) {
+    return this.employeesService.getMyReferralCode(userId);
+  }
+
+  @Get('me/referral')
+  @Roles(UserRole.EMPLOYEE)
+  myReferral(@CurrentUser('sub') userId: string) {
+    return this.employeesService.getMyReferral(userId);
+  }
+
+  @Post('me/referral/payout-request')
+  @Roles(UserRole.EMPLOYEE)
+  requestReferralPayout(
+    @CurrentUser('sub') userId: string,
+    @Body()
+    body: {
+      amount: number;
+      bankName: string;
+      accountNumber: string;
+      accountHolderName: string;
+    },
+  ) {
+    return this.employeesService.requestReferralPayout(userId, body.amount, {
+      bankName: body.bankName,
+      accountNumber: body.accountNumber,
+      accountHolderName: body.accountHolderName,
+    });
+  }
+
+  @Post('me/referral/payout-request/:id/confirm')
+  @Roles(UserRole.EMPLOYEE)
+  confirmReferralPayout(@CurrentUser('sub') userId: string, @Param('id') id: string) {
+    return this.employeesService.confirmReferralPayout(userId, id);
+  }
+
   @Post('me/card/send-verification-email')
   @Roles(UserRole.EMPLOYEE)
   sendCardVerificationEmail(@CurrentUser('sub') userId: string) {

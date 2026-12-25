@@ -12,6 +12,8 @@ import { Company } from '../corporate/entities/company.entity';
 import { CommissionRate } from './entities/commission-rate.entity';
 import { CommissionPayout } from './entities/commission-payout.entity';
 import { CommissionPayoutRequest } from './entities/commission-payout-request.entity';
+import { ReferralProgramSettings } from './entities/referral-program-settings.entity';
+import { PersonReferral } from './entities/person-referral.entity';
 import { CommissionService } from './commission.service';
 import { CommissionController } from './commission.controller';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
@@ -38,6 +40,8 @@ import { CloudinaryModule } from '../cloudinary/cloudinary.module';
       CommissionRate,
       CommissionPayout,
       CommissionPayoutRequest,
+      ReferralProgramSettings,
+      PersonReferral,
     ]),
   ],
   providers: [CommissionService],

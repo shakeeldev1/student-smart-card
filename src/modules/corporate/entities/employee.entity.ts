@@ -83,6 +83,11 @@ export class Employee {
   @Column({ type: 'varchar', nullable: true })
   tehsil: string | null;
 
+  /** The employee's own shareable referral code (EMP-XXXXXX). They can refer individuals, who self-register. */
+  @Index({ unique: true, where: '"referralCode" IS NOT NULL' })
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  referralCode: string | null;
+
   @Column({ type: 'varchar', nullable: true })
   contactNumber: string | null;
 

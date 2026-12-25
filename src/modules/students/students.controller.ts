@@ -94,6 +94,47 @@ export class StudentsController {
     return this.studentsService.findByUserId(userId);
   }
 
+  @Get('me/referral-code')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  myReferralCode(@CurrentUser('sub') userId: string) {
+    return this.studentsService.getMyReferralCode(userId);
+  }
+
+  @Get('me/referral')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  myReferral(@CurrentUser('sub') userId: string) {
+    return this.studentsService.getMyReferral(userId);
+  }
+
+  @Post('me/referral/payout-request')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  requestReferralPayout(
+    @CurrentUser('sub') userId: string,
+    @Body()
+    body: {
+      amount: number;
+      bankName: string;
+      accountNumber: string;
+      accountHolderName: string;
+    },
+  ) {
+    return this.studentsService.requestReferralPayout(userId, body.amount, {
+      bankName: body.bankName,
+      accountNumber: body.accountNumber,
+      accountHolderName: body.accountHolderName,
+    });
+  }
+
+  @Post('me/referral/payout-request/:id/confirm')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.STUDENT)
+  confirmReferralPayout(@CurrentUser('sub') userId: string, @Param('id') id: string) {
+    return this.studentsService.confirmReferralPayout(userId, id);
+  }
+
   @Get(':id')
   @UseGuards(RolesGuard)
   @Roles(

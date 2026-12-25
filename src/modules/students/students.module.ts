@@ -12,6 +12,7 @@ import { ClassesModule } from '../classes/classes.module';
 import { CloudinaryModule } from '../cloudinary/cloudinary.module';
 import { UsersModule } from '../users/users.module';
 import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module';
+import { CommissionModule } from '../commission/commission.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { GuardianBudgetModule } from '../guardian-budget/guardian-budget.module'
     ClassesModule,
     CloudinaryModule,
     UsersModule,
+    CommissionModule,
   ],
   providers: [StudentsService],
   controllers: [StudentsController],

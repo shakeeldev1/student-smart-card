@@ -167,6 +167,15 @@ export class Payment {
   @Column({ type: 'int', nullable: true })
   referralDistrictAmount: number | null;
 
+  // Audit snapshot for the percentage/fixed referral model: the amount the
+  // referral shares were computed from, and the type of the direct referrer
+  // ('individual' | 'student' | 'employee').
+  @Column({ type: 'int', nullable: true })
+  referralBaseAmount: number | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  referralReferrerType: string | null;
+
   // Reserved for a future online payment gateway.
   @Column({ type: 'varchar', nullable: true })
   gatewayProvider: string | null;

@@ -19,7 +19,25 @@ function build(opts: {
   managers: Manager[];
   schools?: Record<string, { id: string; franchiseId: string | null; franchiseDecidedByAdmin: boolean }>;
   students?: Record<string, { id: string; institutionId: string; province: string; region: string; district: string }>;
-  individuals?: Record<string, { id: string; referredByIndividualId: string | null; rootFranchiseId: string | null; franchiseId: string | null }>;
+  individuals?: Record<
+    string,
+    {
+      id: string;
+      referredByIndividualId: string | null;
+      rootFranchiseId: string | null;
+      franchiseId: string | null;
+      province?: string | null;
+      region?: string | null;
+      district?: string | null;
+    }
+  >;
+  personReferrals?: Array<{
+    refereeType: string;
+    refereeId: string;
+    referrerType: string;
+    referrerId: string;
+    rootFranchiseId: string | null;
+  }>;
 }) {
   const matchManager = (where: Record<string, unknown>) =>
     opts.managers.find((m) => {
@@ -63,6 +81,14 @@ function build(opts: {
     },
     areaManagersRepository: { findOne: jest.fn(async ({ where }: { where: Record<string, unknown> }) => matchManager(where)) },
     paymentSettingsRepository: { findOne: jest.fn().mockResolvedValue(null) },
+    referralSettingsRepository: { findOne: jest.fn().mockResolvedValue(null) },
+    personReferralsRepository: {
+      findOne: jest.fn(async ({ where }: { where: { refereeType: string; refereeId: string } }) =>
+        (opts.personReferrals ?? []).find(
+          (r) => r.refereeType === where.refereeType && r.refereeId === where.refereeId,
+        ) ?? null,
+      ),
+    },
   };
 
   const service = Object.assign(Object.create(CommissionService.prototype), repos) as CommissionService;
@@ -96,6 +122,7 @@ function individualPayment(): never {
     status: PaymentStatus.CONFIRMED,
     individualId: 'ind-B',
     productVariant: 3,
+    amount: 1000,
     reviewedAt: REVIEWED,
     commissionAmount: null,
     referralCommissionAmount: null,
@@ -142,8 +169,8 @@ describe('country-level franchise: school and company overrides', () => {
   });
 });
 
-describe('country-level franchise: individual referral chains', () => {
-  it('sends the whole referral reward of a chain that starts at the country franchise to the country', async () => {
+describe('percentage referral chains', () => {
+  it('pays the direct referrer 20% and the country root 10% when the chain root is the country franchise', async () => {
     const { service } = build({
       managers: [district, country],
       individuals: {
@@ -153,13 +180,14 @@ describe('country-level franchise: individual referral chains', () => {
     });
     const payment = individualPayment() as unknown as Record<string, unknown>;
     await service.recordForPayment(payment as never);
-    expect(payment.referralPartnerId).toBe('country-1');
-    expect(payment.referralCommissionAmount).toBe(50);
+    // Direct referrer (ind-A) always earns the referrer share; the country keeps only the root share.
+    expect(payment.referralPartnerId).toBe('ind-A');
+    expect(payment.referralCommissionAmount).toBe(200); // 20% of 1000
     expect(payment.referralDistrictPartnerId).toBe('country-1');
-    expect(payment.referralDistrictAmount).toBe(20);
+    expect(payment.referralDistrictAmount).toBe(100); // 10% of 1000
   });
 
-  it('keeps the direct referrer reward for a chain that starts at a district franchise', async () => {
+  it('pays the direct referrer 20% and the district root 10% for a chain rooted at a district franchise', async () => {
     const { service } = build({
       managers: [district, country],
       individuals: {
@@ -170,8 +198,59 @@ describe('country-level franchise: individual referral chains', () => {
     const payment = individualPayment() as unknown as Record<string, unknown>;
     await service.recordForPayment(payment as never);
     expect(payment.referralPartnerId).toBe('ind-A');
+    expect(payment.referralCommissionAmount).toBe(200);
     expect(payment.referralDistrictPartnerId).toBe('dist-1');
-    expect(payment.referralDistrictAmount).toBe(20);
+    expect(payment.referralDistrictAmount).toBe(100);
+  });
+
+  it('pays only the district root share (10%) for an organic individual who signed up with no code', async () => {
+    const { service } = build({
+      managers: [district, country],
+      individuals: {
+        'ind-B': {
+          id: 'ind-B',
+          referredByIndividualId: null,
+          rootFranchiseId: null,
+          franchiseId: null,
+          province: 'Punjab',
+          region: 'North',
+          district: 'Lahore',
+        },
+      },
+    });
+    const payment = individualPayment() as unknown as Record<string, unknown>;
+    await service.recordForPayment(payment as never);
+    expect(payment.referralCommissionAmount).toBeNull(); // no direct referrer
+    expect(payment.referralDistrictPartnerId).toBe('dist-1'); // their own district
+    expect(payment.referralDistrictAmount).toBe(100);
+  });
+
+  it('pays a student referrer when the referee is an individual they referred (person_referrals)', async () => {
+    const { service } = build({
+      managers: [district, country],
+      individuals: {
+        'ind-B': { id: 'ind-B', referredByIndividualId: null, rootFranchiseId: null, franchiseId: null },
+      },
+      personReferrals: [
+        { refereeType: 'individual', refereeId: 'ind-B', referrerType: 'student', referrerId: 'stu-X', rootFranchiseId: 'dist-1' },
+      ],
+    });
+    const payment = {
+      status: PaymentStatus.CONFIRMED,
+      individualId: 'ind-B',
+      productVariant: 3,
+      amount: 2000,
+      reviewedAt: REVIEWED,
+      commissionAmount: null,
+      referralCommissionAmount: null,
+      referralDistrictAmount: null,
+    } as unknown as Record<string, unknown>;
+    await service.recordForPayment(payment as never);
+    expect(payment.referralReferrerType).toBe('student');
+    expect(payment.referralPartnerId).toBe('stu-X');
+    expect(payment.referralCommissionAmount).toBe(400); // 20% of 2000
+    expect(payment.referralDistrictPartnerId).toBe('dist-1');
+    expect(payment.referralDistrictAmount).toBe(200); // 10% of 2000
   });
 });
 
@@ -222,7 +301,7 @@ describe('district-level franchise: school and company overrides', () => {
 });
 
 describe('referred individual later assigned to a franchise', () => {
-  it('pays the franchise instead of the referrer reward once the person has a franchise', async () => {
+  it('pays no referral share once the person is linked to a franchise (franchise earns primary commission)', async () => {
     const { service } = build({
       managers: [district, country],
       individuals: {
@@ -234,6 +313,7 @@ describe('referred individual later assigned to a franchise', () => {
     await service.recordForPayment(payment as never);
     expect(payment.referralCommissionAmount).toBeNull();
     expect(payment.referralPartnerId).toBeUndefined();
+    expect(payment.referralDistrictAmount).toBeNull(); // franchise-code signup gets no root share
   });
 });
 

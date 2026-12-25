@@ -70,6 +70,11 @@ export class Student {
   @Column({ type: 'varchar', nullable: true })
   tehsil: string | null;
 
+  /** The student's own shareable referral code (STU-XXXXXX). They can refer individuals, who self-register. */
+  @Index({ unique: true, where: '"referralCode" IS NOT NULL' })
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  referralCode: string | null;
+
   @Column({ type: 'varchar', nullable: true })
   contactNumber: string | null;
 

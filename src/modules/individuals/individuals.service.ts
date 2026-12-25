@@ -142,6 +142,7 @@ export class IndividualsService {
     let franchiseId: string | null = null;
     let referredByIndividualId: string | null = null;
     let rootFranchiseId: string | null = null;
+    let memberReferrer: { type: 'student' | 'employee'; id: string; rootFranchiseId: string | null } | null = null;
     const code = dto.franchiseCode?.trim();
     if (code) {
       // Franchise codes are stored upper-case; schools and companies already match case-insensitively.
@@ -161,15 +162,22 @@ export class IndividualsService {
           where: { referralCode: code },
           select: { id: true },
         });
-        if (!referrer) {
-          throw new BadRequestException(
-            'Invalid referral code. Please check it or leave it blank.',
+        if (referrer) {
+          referredByIndividualId = referrer.id;
+          rootFranchiseId = await this.commissionService.resolveRootFranchiseId(
+            referrer.id,
           );
+        } else {
+          // May be a student's or employee's referral code (they can refer individuals).
+          const member = await this.commissionService.findReferrerByMemberCode(code);
+          if (!member) {
+            throw new BadRequestException(
+              'Invalid referral code. Please check it or leave it blank.',
+            );
+          }
+          memberReferrer = member;
+          rootFranchiseId = member.rootFranchiseId;
         }
-        referredByIndividualId = referrer.id;
-        rootFranchiseId = await this.commissionService.resolveRootFranchiseId(
-          referrer.id,
-        );
       }
     }
 
@@ -209,15 +217,27 @@ export class IndividualsService {
       consentDeclarationAccepted: dto.consentDeclarationAccepted,
     });
 
-    if (dto.planOptIn === false) {
-      return this.individualsRepository.save(individual);
+    const saved =
+      dto.planOptIn === false
+        ? await this.individualsRepository.save(individual)
+        : await this.guardianBudget.withinBudget(
+            dto.guardianCnic,
+            dto.productVariant as number,
+            null,
+            (manager) => manager.save(individual),
+          );
+
+    // A student or employee referred this individual: record who, for the referral share.
+    if (memberReferrer) {
+      await this.commissionService.recordPersonReferral(
+        'individual',
+        saved.id,
+        memberReferrer.type,
+        memberReferrer.id,
+        memberReferrer.rootFranchiseId,
+      );
     }
-    return this.guardianBudget.withinBudget(
-      dto.guardianCnic,
-      dto.productVariant as number,
-      null,
-      (manager) => manager.save(individual),
-    );
+    return saved;
   }
 
   /**

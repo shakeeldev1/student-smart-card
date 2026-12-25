@@ -58,6 +58,43 @@ export class CommissionController {
     return this.commissionService.recomputeUnpaid();
   }
 
+  /** Referral programme configuration (referrer share, root share, pool, minimum payout). */
+  @Get('referral-program')
+  getReferralProgram() {
+    return this.commissionService.getReferralProgram();
+  }
+
+  @Put('referral-program')
+  setReferralProgram(
+    @CurrentUser('sub') adminId: string,
+    @Body()
+    body: {
+      enabled?: boolean;
+      referrer?: { mode?: string; value?: number };
+      root?: { mode?: string; value?: number };
+      poolPercent?: number;
+      minimumPayout?: number;
+    },
+  ) {
+    const mode = (m: string | undefined): 'percent' | 'fixed' =>
+      m === 'fixed' ? 'fixed' : 'percent';
+    const num = (v: unknown): number => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new BadRequestException('All amounts must be numbers');
+      return n;
+    };
+    return this.commissionService.updateReferralProgram(
+      {
+        enabled: body.enabled !== false,
+        referrer: { mode: mode(body.referrer?.mode), value: num(body.referrer?.value) },
+        root: { mode: mode(body.root?.mode), value: num(body.root?.value) },
+        poolPercent: num(body.poolPercent),
+        minimumPayout: num(body.minimumPayout),
+      },
+      adminId,
+    );
+  }
+
   @Get('payouts')
   listPayouts(
     @Query('channel') channel: string,
@@ -135,6 +172,16 @@ export class CommissionController {
       paymentReference,
       file,
     );
+  }
+
+  /** Close a payout the partner never confirmed (allowed after 7 days awaiting confirmation). */
+  @Post('payout-requests/:id/close')
+  closePayoutRequest(
+    @Param('id') id: string,
+    @CurrentUser('sub') adminId: string,
+    @Body() body: { note?: string },
+  ) {
+    return this.commissionService.adminClosePayoutRequest(id, adminId, body?.note);
   }
 
   private parseChannel(value: string): CommissionChannel {

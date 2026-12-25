@@ -10,6 +10,14 @@ import { Employee } from '../corporate/entities/employee.entity';
 import { FranchiseSettings } from '../area/entities/franchise-settings.entity';
 import { CommissionRate } from './entities/commission-rate.entity';
 import { CommissionPayout } from './entities/commission-payout.entity';
+import { ReferralProgramSettings } from './entities/referral-program-settings.entity';
+import { PersonReferral } from './entities/person-referral.entity';
+import {
+  ReferralProgramConfig,
+  DEFAULT_REFERRAL_PROGRAM,
+  shareAmount,
+  validateReferralProgram,
+} from './utils/referral-shares.util';
 import {
   CommissionPayoutRequest,
   CommissionPayoutRequestStatus,
@@ -102,7 +110,148 @@ export class CommissionService {
     private readonly institutionsRepository: Repository<Institution>,
     @InjectRepository(Company)
     private readonly companiesRepository: Repository<Company>,
+    @InjectRepository(ReferralProgramSettings)
+    private readonly referralSettingsRepository: Repository<ReferralProgramSettings>,
+    @InjectRepository(PersonReferral)
+    private readonly personReferralsRepository: Repository<PersonReferral>,
   ) {}
+
+  // ---------------------------------------------------------------------------
+  // Referral programme configuration (percentage / fixed shares)
+  // ---------------------------------------------------------------------------
+
+  /** Current referral programme config, falling back to the agreed defaults. */
+  async getReferralProgram(): Promise<ReferralProgramConfig> {
+    const row = await this.referralSettingsRepository.findOne({
+      where: {},
+      order: { createdAt: 'ASC' },
+    });
+    if (!row) return { ...DEFAULT_REFERRAL_PROGRAM };
+    return {
+      enabled: row.enabled,
+      referrer: { mode: row.referrerMode, value: Number(row.referrerValue) },
+      root: { mode: row.rootMode, value: Number(row.rootValue) },
+      poolPercent: Number(row.poolPercent),
+      minimumPayout: row.minimumPayout,
+    };
+  }
+
+  /** Save the referral programme config (validated). Returns the stored config. */
+  async updateReferralProgram(
+    config: ReferralProgramConfig,
+    updatedByUserId: string | null,
+  ): Promise<ReferralProgramConfig> {
+    const problems = validateReferralProgram(config);
+    if (problems.length) {
+      throw new BadRequestException(problems.join('; '));
+    }
+    let row = await this.referralSettingsRepository.findOne({
+      where: {},
+      order: { createdAt: 'ASC' },
+    });
+    if (!row) row = this.referralSettingsRepository.create();
+    row.enabled = config.enabled;
+    row.referrerMode = config.referrer.mode;
+    row.referrerValue = config.referrer.value;
+    row.rootMode = config.root.mode;
+    row.rootValue = config.root.value;
+    row.poolPercent = config.poolPercent;
+    row.minimumPayout = config.minimumPayout;
+    row.updatedByUserId = updatedByUserId;
+    await this.referralSettingsRepository.save(row);
+    return this.getReferralProgram();
+  }
+
+  /**
+   * Resolve a student's or employee's referral code to the referrer and the
+   * franchise that governs them (their school/company franchise if an admin
+   * linked one, else their own district franchise). Returns null when the code
+   * matches no student or employee. Used when an individual signs up with the
+   * code of a student/employee who referred them.
+   */
+  async findReferrerByMemberCode(
+    code: string,
+  ): Promise<{ type: 'student' | 'employee'; id: string; rootFranchiseId: string | null } | null> {
+    const trimmed = code?.trim();
+    if (!trimmed) return null;
+
+    const student = await this.studentsRepository.findOne({
+      where: { referralCode: trimmed },
+      select: { id: true, institutionId: true, province: true, region: true, district: true },
+    });
+    if (student) {
+      let rootFranchiseId: string | null = null;
+      if (student.institutionId) {
+        const school = await this.institutionsRepository.findOne({
+          where: { id: student.institutionId },
+          select: { id: true, franchiseId: true, franchiseDecidedByAdmin: true },
+        });
+        if (school?.franchiseDecidedByAdmin) rootFranchiseId = school.franchiseId;
+      }
+      if (!rootFranchiseId) {
+        rootFranchiseId = await this.districtFranchiseIdFor(student.province, student.region, student.district);
+      }
+      return { type: 'student', id: student.id, rootFranchiseId };
+    }
+
+    const employee = await this.employeesRepository.findOne({
+      where: { referralCode: trimmed },
+      select: { id: true, companyId: true, province: true, region: true, district: true },
+    });
+    if (employee) {
+      let rootFranchiseId: string | null = null;
+      if (employee.companyId) {
+        const company = await this.companiesRepository.findOne({
+          where: { id: employee.companyId },
+          select: { id: true, franchiseId: true, franchiseDecidedByAdmin: true },
+        });
+        if (company?.franchiseDecidedByAdmin) rootFranchiseId = company.franchiseId;
+      }
+      if (!rootFranchiseId) {
+        rootFranchiseId = await this.districtFranchiseIdFor(employee.province, employee.region, employee.district);
+      }
+      return { type: 'employee', id: employee.id, rootFranchiseId };
+    }
+
+    return null;
+  }
+
+  /** The district franchise id for a geographic area, or null when one is missing. */
+  private async districtFranchiseIdFor(
+    province: string | null,
+    region: string | null,
+    district: string | null,
+  ): Promise<string | null> {
+    if (!province || !region || !district) return null;
+    const manager = await this.areaManagersRepository.findOne({
+      where: { level: AreaLevel.DISTRICT, province, region, district },
+      select: { id: true },
+    });
+    return manager?.id ?? null;
+  }
+
+  /** Record who referred a referee (idempotent on the referee). No-op if already linked. */
+  async recordPersonReferral(
+    refereeType: 'individual' | 'student',
+    refereeId: string,
+    referrerType: 'individual' | 'student' | 'employee',
+    referrerId: string,
+    rootFranchiseId: string | null,
+  ): Promise<void> {
+    const existing = await this.personReferralsRepository.findOne({
+      where: { refereeType, refereeId },
+    });
+    if (existing) return;
+    await this.personReferralsRepository.save(
+      this.personReferralsRepository.create({
+        refereeType,
+        refereeId,
+        referrerType,
+        referrerId,
+        rootFranchiseId,
+      }),
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // Rate resolution (per-variant override → flat channel default)
@@ -198,6 +347,92 @@ export class CommissionService {
       where: { id: franchiseId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
       select: { id: true, createdAt: true },
     });
+  }
+
+  /**
+   * How this payment's referee should be treated for referral commission. Only
+   * an individual can be a referee (the only self-registering type; students and
+   * employees are enrolled by their school/company). The referrer may be an
+   * individual, a student or an employee.
+   *  - 'referred': a person used their referral code → that person earns the
+   *    referrer share and the chain's root franchise earns the root share.
+   *  - 'organic': an individual who signed up with no code and no franchise →
+   *    their own district franchise earns the root share (their right).
+   *  - 'none': joined via a franchise code (primary commission covers it).
+   */
+  private async resolveReferralParties(
+    payment: Payment,
+  ): Promise<
+    | { kind: 'referred'; referrerType: string; referrerId: string; rootFranchiseId: string | null }
+    | { kind: 'organic' }
+    | { kind: 'none' }
+  > {
+    if (!payment.individualId) return { kind: 'none' };
+    const referee = await this.individualsRepository.findOne({
+      where: { id: payment.individualId },
+      select: { id: true, referredByIndividualId: true, franchiseId: true },
+    });
+    if (!referee) return { kind: 'none' };
+    // Joined via a franchise code → the franchise earns primary commission, not a chain referral.
+    if (referee.franchiseId) return { kind: 'none' };
+    // Referred by another individual (the established chain).
+    if (referee.referredByIndividualId) {
+      return {
+        kind: 'referred',
+        referrerType: 'individual',
+        referrerId: referee.referredByIndividualId,
+        rootFranchiseId: await this.resolveRootFranchiseId(referee.referredByIndividualId),
+      };
+    }
+    // Referred by a student or employee (recorded in person_referrals at signup).
+    const link = await this.personReferralsRepository.findOne({
+      where: { refereeType: 'individual', refereeId: payment.individualId },
+    });
+    if (link) {
+      return {
+        kind: 'referred',
+        referrerType: link.referrerType,
+        referrerId: link.referrerId,
+        rootFranchiseId: link.rootFranchiseId,
+      };
+    }
+    return { kind: 'organic' };
+  }
+
+  /**
+   * The franchise that should earn the root share: the chain root when there is
+   * one, otherwise the referee individual's own district franchise (matched by
+   * province, region and district). Returns a district/country manager, or null.
+   */
+  private async resolveRootFranchise(
+    payment: Payment,
+    rootFranchiseId: string | null,
+  ): Promise<AreaManager | null> {
+    if (rootFranchiseId) {
+      const root = await this.referringFranchiseOf(rootFranchiseId);
+      if (root) return root;
+    }
+    // Fallback: the referee individual's own district franchise.
+    let geo: { province: string | null; region: string | null; district: string | null } | null = null;
+    if (payment.individualId) {
+      const i = await this.individualsRepository.findOne({
+        where: { id: payment.individualId },
+        select: { id: true, province: true, region: true, district: true },
+      });
+      if (i) geo = { province: i.province, region: i.region, district: i.district };
+    }
+    if (geo?.province && geo?.region && geo?.district) {
+      return this.areaManagersRepository.findOne({
+        where: {
+          level: AreaLevel.DISTRICT,
+          province: geo.province,
+          region: geo.region,
+          district: geo.district,
+        },
+        select: { id: true, createdAt: true },
+      });
+    }
+    return null;
   }
 
   /**
@@ -316,44 +551,38 @@ export class CommissionService {
       }
     }
 
-    // Automatic individual-to-individual referral. Fires only when the referee is
-    // an individual who signed up with ANOTHER individual's referral code (so no
-    // franchise commission was credited above — the two are mutually exclusive at
-    // signup). The direct referrer earns referral_individual. The district
-    // franchise that started the chain earns referral_district, and only if it is
-    // a district-level manager that existed when the payment was confirmed.
-    // Automatic individual-to-individual referral. Fires only when the referee is an individual who
-    // signed up with ANOTHER individual's referral code (so no franchise commission was credited above
-    // — the two are mutually exclusive at signup). The direct referrer earns referral_individual, unless
-    // the chain starts at a country-level franchise: then the country franchise takes that reward (Q3).
-    // The chain's franchise (district or country) earns referral_district if it was active at confirmation.
-    if (payment.individualId && payment.referralCommissionAmount == null) {
-      const referee = await this.individualsRepository.findOne({
-        where: { id: payment.individualId },
-        select: { id: true, referredByIndividualId: true, franchiseId: true },
-      });
-      // A person assigned to a franchise earns it instead of their referrer (one credit per person).
-      if (referee?.referredByIndividualId && !referee.franchiseId) {
-        const rootId = await this.resolveRootFranchiseId(referee.referredByIndividualId);
-        const root = rootId
-          ? await this.areaManagersRepository.findOne({
-              where: { id: rootId, level: In([AreaLevel.DISTRICT, AreaLevel.COUNTRY]) },
-              select: { id: true, createdAt: true, level: true },
-            })
-          : null;
-        const rootActive = root ? this.isActiveAt(root.createdAt, payment.reviewedAt) : false;
-        const countryChain = root?.level === AreaLevel.COUNTRY && rootActive;
-
-        payment.referralChannel = CommissionChannel.REFERRAL_INDIVIDUAL;
-        payment.referralPartnerId =
-          countryChain && root ? root.id : referee.referredByIndividualId;
-        payment.referralCommissionAmount = await this.getRate('referral_individual', variant);
-        dirty = true;
-
-        if (payment.referralDistrictAmount == null && root && rootActive) {
-          payment.referralDistrictPartnerId = root.id;
-          payment.referralDistrictAmount = await this.getRate('referral_district', variant);
+    // Chain referral (percentage / fixed model). Fires when a student or
+    // individual referee was referred by a person. The direct referrer (the
+    // person whose code was used) earns the referrer share; the franchise that
+    // started that referrer's chain — or, when there is no chain root, the
+    // referee's own district franchise — earns the root share. Both are a
+    // percentage of the amount paid, or a fixed PKR amount, per admin config.
+    // Amounts are computed from the amount paid and never overwrite a frozen value.
+    if (payment.referralCommissionAmount == null && payment.individualId) {
+      const program = await this.getReferralProgram();
+      if (program.enabled) {
+        const parties = await this.resolveReferralParties(payment);
+        // Referrer share: the person who referred the payer.
+        if (parties.kind === 'referred') {
+          payment.referralChannel = CommissionChannel.REFERRAL_INDIVIDUAL;
+          payment.referralReferrerType = parties.referrerType;
+          payment.referralPartnerId = parties.referrerId;
+          payment.referralBaseAmount = payment.amount;
+          payment.referralCommissionAmount = shareAmount(program.referrer, payment.amount);
           dirty = true;
+        }
+        // Root share: the chain's franchise for a referred payer, or the payer's
+        // own district for an organic individual signup. A franchise-code signup
+        // or an organic student ('none') gets no root share here.
+        if (payment.referralDistrictAmount == null && parties.kind !== 'none') {
+          const chainRootId = parties.kind === 'referred' ? parties.rootFranchiseId : null;
+          const rootFranchise = await this.resolveRootFranchise(payment, chainRootId);
+          if (rootFranchise && this.isActiveAt(rootFranchise.createdAt, payment.reviewedAt)) {
+            payment.referralDistrictPartnerId = rootFranchise.id;
+            payment.referralBaseAmount = payment.amount;
+            payment.referralDistrictAmount = shareAmount(program.root, payment.amount);
+            dirty = true;
+          }
         }
       }
     }
@@ -590,6 +819,17 @@ export class CommissionService {
     return map;
   }
 
+  /** How many people a student/employee/individual has referred (via person_referrals). */
+  async countPersonReferralsBy(
+    referrerType: 'individual' | 'student' | 'employee',
+    referrerId: string,
+  ): Promise<number> {
+    if (!referrerId) return 0;
+    return this.personReferralsRepository.count({
+      where: { referrerType, referrerId },
+    });
+  }
+
   async getIndividualReferralSummary(
     individualId: string,
   ): Promise<PartnerCommissionSummary> {
@@ -726,6 +966,38 @@ export class CommissionService {
   // Payouts
   // ---------------------------------------------------------------------------
 
+  /**
+   * Outstanding balance (earned − already paid out) for one partner on a channel.
+   * Area-manager franchise balances combine franchise + area + referral; individual
+   * referral balances use the referral summary; every other channel is per-channel.
+   */
+  private async outstandingFor(channel: CommissionChannel, partnerId: string): Promise<number> {
+    if (channel === CommissionChannel.FRANCHISE) {
+      return (await this.getManagerSummaries([partnerId])).get(partnerId)?.outstanding ?? 0;
+    }
+    if (channel === CommissionChannel.REFERRAL_INDIVIDUAL) {
+      return (await this.getIndividualReferralSummary(partnerId)).outstanding;
+    }
+    return (await this.getSummary(channel, partnerId)).outstanding;
+  }
+
+  /** Total PKR locked in still-pending payout requests for a partner/channel (optionally excluding one). */
+  private async pendingRequestTotal(
+    channel: CommissionChannel,
+    partnerId: string,
+    excludeRequestId?: string,
+  ): Promise<number> {
+    const qb = this.payoutRequestsRepository
+      .createQueryBuilder('r')
+      .select('COALESCE(SUM(r.amount), 0)', 'total')
+      .where('r.channel = :channel', { channel })
+      .andWhere('r.partnerId = :partnerId', { partnerId })
+      .andWhere('r.status = :status', { status: CommissionPayoutRequestStatus.PENDING });
+    if (excludeRequestId) qb.andWhere('r.id != :excludeRequestId', { excludeRequestId });
+    const row = await qb.getRawOne<{ total: string }>();
+    return Number(row?.total ?? 0);
+  }
+
   async recordPayout(
     channel: CommissionChannel,
     partnerId: string,
@@ -739,6 +1011,19 @@ export class CommissionService {
     }
     if (!COMMISSION_CHANNELS.includes(channel)) {
       throw new BadRequestException('Invalid commission channel.');
+    }
+    // A manual payout cannot exceed what is still available after reserving
+    // money already locked in pending payout requests — otherwise the same
+    // balance could be paid twice (manual payout + an approved request).
+    const outstanding = await this.outstandingFor(channel, partnerId);
+    const reserved = await this.pendingRequestTotal(channel, partnerId);
+    const available = outstanding - reserved;
+    if (value > available) {
+      throw new BadRequestException(
+        reserved > 0
+          ? `Only PKR ${Math.max(0, available)} is available to pay now (PKR ${reserved} is locked in pending requests).`
+          : `Only PKR ${Math.max(0, available)} is available to pay out.`,
+      );
     }
     const payout = this.payoutsRepository.create({
       channel,
@@ -779,21 +1064,23 @@ export class CommissionService {
     // district area overrides + referral rewards), all booked under the
     // FRANCHISE channel. For every other channel the per-channel balance is the
     // right gate.
-    let outstanding: number;
-    if (channel === CommissionChannel.FRANCHISE) {
-      const managerSummaries = await this.getManagerSummaries([partnerId]);
-      outstanding = managerSummaries.get(partnerId)?.outstanding ?? 0;
-    } else if (channel === CommissionChannel.REFERRAL_INDIVIDUAL) {
-      outstanding = (await this.getIndividualReferralSummary(partnerId)).outstanding;
-    } else {
-      outstanding = (await this.getSummary(channel, partnerId)).outstanding;
-    }
+    const outstanding = await this.outstandingFor(channel, partnerId);
     const pending = await this.payoutRequestsRepository.findOne({
       where: { channel, partnerId, status: CommissionPayoutRequestStatus.PENDING },
     });
     if (pending) throw new BadRequestException('You already have a pending payout request.');
-    if (value > outstanding) {
-      throw new BadRequestException('Requested amount exceeds your outstanding balance.');
+    // Available = outstanding minus anything already locked in a pending request
+    // (there is none here, since one pending request is blocked above — kept for safety).
+    const reserved = await this.pendingRequestTotal(channel, partnerId);
+    const available = outstanding - reserved;
+    if (value > available) {
+      throw new BadRequestException('Requested amount exceeds your available balance.');
+    }
+    const { minimumPayout } = await this.getReferralProgram();
+    if (minimumPayout > 0 && value < minimumPayout) {
+      throw new BadRequestException(
+        `The minimum payout request is PKR ${minimumPayout}.`,
+      );
     }
     const bankName = details.bankName?.trim();
     const accountNumber = details.accountNumber?.trim();
@@ -849,25 +1136,50 @@ export class CommissionService {
     if (!request || request.status !== CommissionPayoutRequestStatus.PENDING) {
       throw new BadRequestException('Payout request is not pending.');
     }
+    const channel = request.channel as CommissionChannel;
+    // Re-check the balance is still there (a manual payout may have consumed it
+    // since the request was made), reserving every OTHER pending request.
+    const outstanding = await this.outstandingFor(channel, request.partnerId);
+    const reservedByOthers = await this.pendingRequestTotal(channel, request.partnerId, request.id);
+    if (request.amount > outstanding - reservedByOthers) {
+      throw new BadRequestException(
+        'This balance is no longer available (it may have been paid out already). Reject this request instead.',
+      );
+    }
     const proof = await this.cloudinaryService.uploadBuffer(
       file.buffer,
       'student-smart-card/payout-proofs',
       file.originalname,
     );
-    await this.recordPayout(
-      request.channel as CommissionChannel,
-      request.partnerId,
-      request.amount,
-      paymentReference,
-      adminId,
-    );
-    request.status = CommissionPayoutRequestStatus.APPROVED;
-    request.paymentReference = paymentReference.trim();
-    request.paymentProofUrl = proof.url;
-    request.paymentProofPublicId = proof.publicId;
-    request.reviewedByUserId = adminId;
-    request.reviewedAt = new Date();
-    return this.payoutRequestsRepository.save(request);
+    // Record the payout and flip the request status atomically, so a retry can
+    // never create two payout rows for one request. Re-read the request inside
+    // the transaction with a write lock and bail if it is no longer pending.
+    return this.payoutsRepository.manager.transaction(async (em) => {
+      const locked = await em.findOne(CommissionPayoutRequest, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked || locked.status !== CommissionPayoutRequestStatus.PENDING) {
+        throw new BadRequestException('Payout request is not pending.');
+      }
+      await em.save(
+        em.create(CommissionPayout, {
+          channel,
+          partnerId: locked.partnerId,
+          amount: locked.amount,
+          reference: paymentReference.trim() || null,
+          paidByUserId: adminId,
+          paidAt: new Date(),
+        }),
+      );
+      locked.status = CommissionPayoutRequestStatus.APPROVED;
+      locked.paymentReference = paymentReference.trim();
+      locked.paymentProofUrl = proof.url;
+      locked.paymentProofPublicId = proof.publicId;
+      locked.reviewedByUserId = adminId;
+      locked.reviewedAt = new Date();
+      return em.save(locked);
+    });
   }
 
   async confirmPayoutRequest(id: string, partnerId: string) {
@@ -876,6 +1188,31 @@ export class CommissionService {
       throw new BadRequestException('This payout is not awaiting confirmation.');
     }
     request.status = CommissionPayoutRequestStatus.CONFIRMED;
+    return this.payoutRequestsRepository.save(request);
+  }
+
+  /**
+   * Admin closes a payout the partner never confirmed. Allowed only once the
+   * request has been awaiting confirmation (APPROVED) for at least 7 days, so a
+   * paid-out balance never stays stuck when the partner does not respond.
+   */
+  async adminClosePayoutRequest(id: string, adminId: string, note?: string) {
+    const request = await this.payoutRequestsRepository.findOne({ where: { id } });
+    if (!request || request.status !== CommissionPayoutRequestStatus.APPROVED) {
+      throw new BadRequestException('Only a payout awaiting confirmation can be closed.');
+    }
+    const since = request.reviewedAt ? new Date(request.reviewedAt).getTime() : Date.now();
+    const sevenDays = 7 * 24 * 60 * 60 * 1000;
+    if (Date.now() - since < sevenDays) {
+      throw new BadRequestException(
+        'A payout can be closed only after 7 days awaiting confirmation.',
+      );
+    }
+    request.status = CommissionPayoutRequestStatus.CONFIRMED;
+    if (note?.trim()) {
+      request.paymentReference = `${request.paymentReference ?? ''} [admin-closed: ${note.trim()}]`.trim();
+    }
+    request.reviewedByUserId = adminId;
     return this.payoutRequestsRepository.save(request);
   }
 

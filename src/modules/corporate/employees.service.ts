@@ -10,6 +10,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
+import { CommissionService } from '../commission/commission.service';
+import { CommissionChannel } from '../commission/enums/commission-channel.enum';
 import { In, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Employee } from './entities/employee.entity';
@@ -114,6 +116,7 @@ export class EmployeesService {
     private readonly integrationEvents: IntegrationEventsService,
     private readonly profileAudit: ProfileAuditService,
     private readonly changeRequests: ProfileChangeRequestsService,
+    private readonly commissionService: CommissionService,
   ) {}
 
   async create(
@@ -428,6 +431,105 @@ export class EmployeesService {
       throw new NotFoundException('No employee record linked to this account');
     }
     return employee;
+  }
+
+  /** The employee's own shareable referral code, generated on first request. */
+  async getMyReferralCode(userId: string): Promise<{ referralCode: string }> {
+    const employee = await this.employeesRepository.findOne({
+      where: { userId },
+      select: { id: true, referralCode: true },
+    });
+    if (!employee) {
+      throw new NotFoundException('No employee record linked to this account');
+    }
+    const code = await this.ensureReferralCode(employee.id, employee.referralCode);
+    return { referralCode: code };
+  }
+
+  /** Allocate (once) and return a unique EMP-XXXXXX referral code for an employee. */
+  private async ensureReferralCode(
+    employeeId: string,
+    existing: string | null | undefined,
+  ): Promise<string> {
+    if (existing) return existing;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const code = `EMP-${randomBytes(4).toString('hex').toUpperCase()}`;
+      const clash = await this.employeesRepository.findOne({
+        where: { referralCode: code },
+        select: { id: true },
+      });
+      if (!clash) {
+        await this.employeesRepository.update(employeeId, { referralCode: code });
+        return code;
+      }
+    }
+    throw new ConflictException('Could not allocate a referral code. Try again.');
+  }
+
+  /**
+   * Refer-and-earn dashboard for an employee: their code, share link, how many
+   * people they referred, earnings and payout history. An employee earns when an
+   * individual registers with their code and that payment is confirmed.
+   */
+  async getMyReferral(userId: string) {
+    const employee = await this.employeesRepository.findOne({
+      where: { userId },
+      select: { id: true, referralCode: true },
+    });
+    if (!employee) {
+      throw new NotFoundException('No employee record linked to this account');
+    }
+    const code = await this.ensureReferralCode(employee.id, employee.referralCode);
+    const frontendUrl =
+      this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:5173';
+    const [summary, totalReferred, payouts, payoutRequests] = await Promise.all([
+      this.commissionService.getIndividualReferralSummary(employee.id),
+      this.commissionService.countPersonReferralsBy('employee', employee.id),
+      this.commissionService.listPayouts(CommissionChannel.REFERRAL_INDIVIDUAL, employee.id),
+      this.commissionService.listPayoutRequests(CommissionChannel.REFERRAL_INDIVIDUAL, employee.id),
+    ]);
+    return {
+      code,
+      referralLink: `${frontendUrl}/register/individual?ref=${encodeURIComponent(code)}`,
+      totalReferred,
+      confirmedReferrals: summary.confirmedCount,
+      earned: summary.earned,
+      paid: summary.paid,
+      outstanding: summary.outstanding,
+      payouts,
+      payoutRequests,
+    };
+  }
+
+  async requestReferralPayout(
+    userId: string,
+    amount: number,
+    details: { bankName: string; accountNumber: string; accountHolderName: string },
+  ) {
+    const employee = await this.employeesRepository.findOne({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!employee) {
+      throw new NotFoundException('No employee record linked to this account');
+    }
+    return this.commissionService.requestPayout(
+      CommissionChannel.REFERRAL_INDIVIDUAL,
+      employee.id,
+      amount,
+      details,
+    );
+  }
+
+  async confirmReferralPayout(userId: string, requestId: string) {
+    const employee = await this.employeesRepository.findOne({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!employee) {
+      throw new NotFoundException('No employee record linked to this account');
+    }
+    return this.commissionService.confirmPayoutRequest(requestId, employee.id);
   }
 
   /** The employee's own record, enriched with their payment for the tracker. */
