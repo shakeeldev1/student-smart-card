@@ -6,6 +6,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import { encryptedColumnTransformer } from '../../../common/crypto/field-encryption';
 
 export enum CommissionPayoutRequestStatus {
   PENDING = 'pending',
@@ -33,7 +34,9 @@ export class CommissionPayoutRequest {
   @Column({ type: 'varchar' })
   bankName: string;
 
-  @Column({ type: 'varchar' })
+  // Encrypted at rest (AES-256-GCM via the column transformer). Reads return
+  // the plaintext account number for the admin who settles the payout.
+  @Column({ type: 'varchar', transformer: encryptedColumnTransformer })
   accountNumber: string;
 
   @Column({ type: 'varchar' })

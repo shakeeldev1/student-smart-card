@@ -80,4 +80,11 @@ export const envValidationSchema = Joi.object({
 
   // How long a newly issued card is valid for.
   CARD_VALIDITY_MONTHS: Joi.number().integer().min(1).default(12),
+
+  // Encrypts partner bank account numbers on commission payout requests
+  // (AES-256-GCM). 64 hex characters (32 bytes). Generate: openssl rand -hex 32
+  // Optional so the app still boots without it, but submitting a payout request
+  // fails with a clear error until it is set. Never change it once payout
+  // requests exist, or their stored account numbers become unreadable.
+  PAYOUT_ENCRYPTION_KEY: Joi.string().hex().length(64).optional().allow(''),
 });
