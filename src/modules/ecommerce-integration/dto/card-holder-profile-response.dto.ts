@@ -90,4 +90,10 @@ export class CardHolderProfileResponseDto {
   companyName?: string | null;
   /** Employee ID printed on the corporate card. */
   employeeCode?: string | null;
+  /** Employee's job title (employee cards only). Added 2026-12-25. */
+  designation?: string | null;
+  /** Employee's department (employee cards only). Added 2026-12-25. */
+  department?: string | null;
+  /** Employee's branch/office location (employee cards only). Added 2026-12-25. */
+  branchLocation?: string | null;
 }

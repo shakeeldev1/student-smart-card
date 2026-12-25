@@ -337,6 +337,9 @@ export class EcommerceIntegrationService {
         institutionContact: null,
         companyName: employee.company?.name ?? null,
         employeeCode: employee.employeeCode ?? null,
+        designation: employee.designation ?? null,
+        department: employee.department ?? null,
+        branchLocation: employee.branchLocation ?? null,
       };
     }
 
