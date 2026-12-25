@@ -5,6 +5,11 @@ import { Card } from '../cards/entities/card.entity';
 import { CardStatus } from '../cards/enums/card-status.enum';
 import { IndividualCard } from '../individuals/entities/individual-card.entity';
 import { EmployeeCard } from '../corporate/entities/employee-card.entity';
+import { User } from '../users/entities/user.entity';
+import { Student } from '../students/entities/student.entity';
+import { Individual } from '../individuals/entities/individual.entity';
+import { Employee } from '../corporate/entities/employee.entity';
+import { AccountProfileResponseDto } from './dto/account-profile-response.dto';
 import { CardHolderProfileResponseDto } from './dto/card-holder-profile-response.dto';
 import { coverageForVariant } from '../../common/insurance/coverage.util';
 
@@ -53,7 +58,92 @@ export class EcommerceIntegrationService {
     private readonly individualCardsRepository: Repository<IndividualCard>,
     @InjectRepository(EmployeeCard)
     private readonly employeeCardsRepository: Repository<EmployeeCard>,
+    @InjectRepository(User)
+    private readonly usersRepository: Repository<User>,
+    @InjectRepository(Student)
+    private readonly studentsRepository: Repository<Student>,
+    @InjectRepository(Individual)
+    private readonly individualsRepository: Repository<Individual>,
+    @InjectRepository(Employee)
+    private readonly employeesRepository: Repository<Employee>,
   ) {}
+
+  /**
+   * Looks up a *holder account* by email so SSC can import it into the store
+   * (the holder proves ownership with an OTP SSC sends to this same email;
+   * no password is ever shared across sites). Only card-holder accounts
+   * (student / individual / employee) are importable  staff, school,
+   * company, area and admin accounts return null. When the holder has an
+   * active card, its number is included so SSC can also pull the full card
+   * profile and link the card in one step.
+   */
+  async getImportableAccountByEmail(
+    email: string,
+  ): Promise<AccountProfileResponseDto | null> {
+    const user = await this.usersRepository.findOne({
+      where: { email: email.toLowerCase() },
+    });
+    if (!user) {
+      return null;
+    }
+
+    const individual = await this.individualsRepository.findOne({
+      where: { userId: user.id },
+    });
+    if (individual) {
+      const card = await this.individualCardsRepository.findOne({
+        where: { individualId: individual.id, status: CardStatus.ACTIVE },
+        order: { issuedAt: 'DESC' },
+      });
+      return {
+        email: individual.email ?? user.email,
+        fullName: individual.fullName,
+        holderType: 'individual',
+        contactNumber: individual.contactNumber ?? null,
+        bloodGroup: individual.bloodGroup ?? null,
+        activeCardNumber: card?.cardNumber ?? null,
+      };
+    }
+
+    const student = await this.studentsRepository.findOne({
+      where: { userId: user.id },
+    });
+    if (student) {
+      const card = await this.cardsRepository.findOne({
+        where: { studentId: student.id, status: CardStatus.ACTIVE },
+        order: { issuedAt: 'DESC' },
+      });
+      return {
+        email: student.email ?? user.email,
+        fullName: student.fullName,
+        holderType: 'student',
+        contactNumber: student.contactNumber ?? null,
+        bloodGroup: student.bloodGroup ?? null,
+        activeCardNumber: card?.cardNumber ?? null,
+      };
+    }
+
+    const employee = await this.employeesRepository.findOne({
+      where: { userId: user.id },
+    });
+    if (employee) {
+      const card = await this.employeeCardsRepository.findOne({
+        where: { employeeId: employee.id, status: CardStatus.ACTIVE },
+        order: { issuedAt: 'DESC' },
+      });
+      return {
+        email: employee.email ?? user.email,
+        fullName: employee.fullName,
+        holderType: 'employee',
+        contactNumber: employee.contactNumber ?? null,
+        bloodGroup: employee.bloodGroup ?? null,
+        activeCardNumber: card?.cardNumber ?? null,
+      };
+    }
+
+    // A real account, but not a card holder (staff/school/company/area) — not importable.
+    return null;
+  }
 
   /**
    * Why a card has no profile. Called only after getActiveCardHolderProfile returned

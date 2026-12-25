@@ -10,9 +10,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { ApiKeyGuard } from '../../common/guards/api-key.guard';
 import { CardsService } from '../cards/cards.service';
+import { AccountProfileResponseDto } from './dto/account-profile-response.dto';
 import { CardHolderProfileResponseDto } from './dto/card-holder-profile-response.dto';
 import {
   CardUnavailableReason,
@@ -32,6 +34,15 @@ class IntegrationVerifyCodeDto {
   @MinLength(4)
   @MaxLength(20)
   code: string;
+}
+
+class AccountLookupDto {
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail()
+  @MaxLength(255)
+  email: string;
 }
 
 /**
@@ -84,5 +95,29 @@ export class EcommerceIntegrationController {
     @Body() body: IntegrationVerifyCodeDto,
   ): Promise<{ valid: boolean }> {
     return this.cardsService.verifyCard(cardNumber, body.code);
+  }
+
+  /**
+   * Look up a holder account by email so SSC can import it into the store.
+   * Email is sent in the body (never a query string). 404 when there is no
+   * importable holder account for that email — SSC treats that as "no .com
+   * account", exactly like a card that isn't found.
+   */
+  @Post('accounts/lookup')
+  @HttpCode(HttpStatus.OK)
+  async lookupAccount(
+    @Body() body: AccountLookupDto,
+  ): Promise<AccountProfileResponseDto> {
+    const account =
+      await this.ecommerceIntegrationService.getImportableAccountByEmail(
+        body.email,
+      );
+    if (!account) {
+      throw new NotFoundException({
+        message: 'No importable account found for this email',
+        errorCode: 'ACCOUNT_NOT_FOUND',
+      });
+    }
+    return account;
   }
 }
