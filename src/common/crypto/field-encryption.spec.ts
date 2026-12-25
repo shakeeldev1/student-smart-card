@@ -61,7 +61,20 @@ describe('field-encryption', () => {
 
   it('refuses to encrypt without a configured key', () => {
     process.env.PAYOUT_ENCRYPTION_KEY = '';
-    expect(() => encryptField('123')).toThrow(/PAYOUT_ENCRYPTION_KEY/);
+    expect(() => encryptField('123')).toThrow(/not configured/);
+    process.env.PAYOUT_ENCRYPTION_KEY = TEST_KEY;
+  });
+
+  it('rejects a 64-char key that is not valid hex', () => {
+    process.env.PAYOUT_ENCRYPTION_KEY = 'z'.repeat(64); // 64 chars, not hex
+    expect(() => encryptField('123')).toThrow(/64 hexadecimal/);
+    process.env.PAYOUT_ENCRYPTION_KEY = TEST_KEY;
+  });
+
+  it('tolerates surrounding whitespace on the key', () => {
+    process.env.PAYOUT_ENCRYPTION_KEY = `  ${TEST_KEY}\n`;
+    const enc = encryptField('42');
+    expect(decryptField(enc)).toBe('42');
     process.env.PAYOUT_ENCRYPTION_KEY = TEST_KEY;
   });
 });

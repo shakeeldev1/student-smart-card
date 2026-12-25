@@ -19,21 +19,28 @@ const PREFIX = 'enc:v1:';
 const ALGORITHM = 'aes-256-gcm';
 const IV_BYTES = 12; // GCM standard nonce length
 
+const HEX_64 = /^[0-9a-fA-F]{64}$/;
+
 function encryptionKey(): Buffer {
-  const raw = process.env.PAYOUT_ENCRYPTION_KEY;
+  // Trim stray whitespace/newlines that often ride along on a copied .env value.
+  const raw = (process.env.PAYOUT_ENCRYPTION_KEY ?? '').trim();
   if (!raw) {
     throw new Error(
       'PAYOUT_ENCRYPTION_KEY is not configured — cannot store bank details securely. ' +
-        'Set it to 64 hex characters (openssl rand -hex 32).',
+        'Set it to 64 hex characters (generate with: openssl rand -hex 32).',
     );
   }
-  const key = Buffer.from(raw, 'hex');
-  if (key.length !== 32) {
+  if (!HEX_64.test(raw)) {
+    // Buffer.from(..., 'hex') silently truncates at the first non-hex char, so a
+    // "64 character" key with any letter outside 0-9a-f would fail confusingly.
+    const hasNonHex = /[^0-9a-fA-F]/.test(raw);
     throw new Error(
-      'PAYOUT_ENCRYPTION_KEY must be 64 hex characters (32 bytes).',
+      `PAYOUT_ENCRYPTION_KEY must be exactly 64 hexadecimal characters (0-9, a-f) = 32 bytes. ` +
+        `Got ${raw.length} character(s)${hasNonHex ? ', including non-hex characters' : ''}. ` +
+        `Generate a valid key with: openssl rand -hex 32`,
     );
   }
-  return key;
+  return Buffer.from(raw, 'hex');
 }
 
 /** Returns true if a stored value is in our encrypted envelope (not legacy plaintext). */
